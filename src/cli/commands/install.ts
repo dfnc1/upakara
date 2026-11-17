@@ -1,0 +1,146 @@
+import { confirm, isCancel } from "@clack/prompts";
+import pc from "picocolors";
+import { loadCache } from "../../core/cache.js";
+import {
+  buildAgyServerConfig,
+  getDefaultAgyConfigPath,
+  loadAgyConfig,
+  saveAgyConfig,
+} from "../../core/install/agy.js";
+import { createConfigBackup } from "../../core/install/backup.js";
+import { formatConfigDiff } from "../../core/install/diff.js";
+import {
+  type ClientOptions,
+  fetchServerDetails,
+  RegistryNotFoundError,
+} from "../../core/sources/registry.js";
+import type { ServerManifest } from "../../core/types.js";
+
+export interface InstallCommandOptions extends ClientOptions {
+  dryRun?: boolean;
+  configPath?: string;
+  cachePath?: string;
+  confirmFn?: (msg: string) => Promise<boolean>;
+  stdout?: (msg: string) => void;
+  stderr?: (msg: string) => void;
+}
+
+export async function installCommand(
+  name: string,
+  options: InstallCommandOptions = {}
+): Promise<number> {
+  const log = options.stdout || console.log;
+  const errLog = options.stderr || console.error;
+
+  const trimmed = name ? name.trim() : "";
+  if (!trimmed) {
+    errLog(pc.red("Error: Tool name cannot be empty. Usage: upakara install <name>"));
+    process.exitCode = 1;
+    return 1;
+  }
+
+  // 1. Fetch manifest
+  let manifest: ServerManifest | null = null;
+  try {
+    manifest = await fetchServerDetails(trimmed, "latest", {
+      baseUrl: options.baseUrl,
+      timeoutMs: options.timeoutMs,
+      fetchFn: options.fetchFn,
+    });
+  } catch (err: unknown) {
+    const cache = await loadCache(options.cachePath);
+    const cached = cache?.servers.find((s) => s.id === trimmed || s.name === trimmed);
+    if (cached) {
+      log(pc.yellow(`[offline] Using cached manifest for "${trimmed}".`));
+      manifest = cached.manifest;
+    } else if (err instanceof RegistryNotFoundError) {
+      errLog(pc.red(`Error: Tool "${trimmed}" not found in registry.`));
+      process.exitCode = 1;
+      return 1;
+    } else {
+      errLog(pc.red(`Error: Tool "${trimmed}" not found in cache and unable to reach registry.`));
+      process.exitCode = 1;
+      return 1;
+    }
+  }
+
+  // 2. Generate configuration snippet for agy
+  const { key, config } = buildAgyServerConfig(manifest);
+  const targetConfigPath = options.configPath || getDefaultAgyConfigPath();
+  const currentConfig = await loadAgyConfig(targetConfigPath);
+  const existingEntry = currentConfig.mcpServers?.[key];
+
+  log("");
+  log(pc.bold(`Preparing to install ${pc.cyan(manifest.name)} into agy:`));
+  log(`  ${pc.dim("Target agent:")}  agy (Google Antigravity CLI)`);
+  log(`  ${pc.dim("Config file:")}   ${targetConfigPath}`);
+  log(`  ${pc.dim("Server key:")}    ${key}`);
+  log("");
+  log(pc.bold("Configuration diff:"));
+  log(formatConfigDiff(key, config, existingEntry));
+  log("");
+
+  // Check required environment variables
+  const envVars = manifest.packages?.[0]?.environmentVariables || [];
+  if (envVars.length > 0) {
+    log(pc.bold("Environment Variables:"));
+    for (const env of envVars) {
+      const req = env.isRequired ? pc.red(" [required]") : "";
+      const secret = env.isSecret ? pc.yellow(" [secret]") : "";
+      const desc = env.description ? ` - ${env.description}` : "";
+      log(`  • ${pc.bold(env.name)}${req}${secret}${desc}`);
+    }
+    log(
+      pc.dim(
+        "  Tip: Ensure required variables are exported in your environment (e.g. export KEY=...)"
+      )
+    );
+    log("");
+  }
+
+  // 3. Dry-run mode
+  if (options.dryRun) {
+    log(pc.yellow("[dry-run] No changes written to disk."));
+    return 0;
+  }
+
+  // 4. Interactive confirmation
+  let confirmed = false;
+  if (options.confirmFn) {
+    confirmed = await options.confirmFn(`Install ${manifest.name} into agy?`);
+  } else {
+    const answer = await confirm({
+      message: `Install ${manifest.name} into agy?`,
+      initialValue: false,
+    });
+    if (isCancel(answer) || !answer) {
+      confirmed = false;
+    } else {
+      confirmed = true;
+    }
+  }
+
+  if (!confirmed) {
+    log("Installation cancelled.");
+    return 0;
+  }
+
+  // 5. Create backup
+  const backup = await createConfigBackup(targetConfigPath);
+  if (backup) {
+    log(pc.dim(`Created backup: ${backup.backupPath}`));
+  }
+
+  // 6. Atomically update config
+  if (!currentConfig.mcpServers) {
+    currentConfig.mcpServers = {};
+  }
+  currentConfig.mcpServers[key] = config;
+  await saveAgyConfig(currentConfig, targetConfigPath);
+
+  log(pc.green(`✓ Successfully installed "${key}" into agy!`));
+  log(`Restart agy or start a new session to load the updated tools.`);
+  log("");
+
+  return 0;
+}

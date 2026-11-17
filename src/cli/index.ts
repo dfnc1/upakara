@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { infoCommand } from "./commands/info.js";
+import { installCommand } from "./commands/install.js";
 import { newCommand } from "./commands/new.js";
 import { scanCommand } from "./commands/scan.js";
 import { searchCommand } from "./commands/search.js";
@@ -39,16 +40,13 @@ program
     await scanCommand(dir);
   });
 
-// Stubs for subsequent milestones
-const todo = (name: string) => () => {
-  console.log(`${name}: planned for upcoming milestone (M4: install)`);
-};
-
 program
   .command("install <name>")
-  .description("Install a tool (asks for confirmation)")
+  .description("Install a tool into agy (asks for confirmation)")
   .option("--dry-run", "preview changes without writing config")
-  .action(todo("install"));
+  .action(async (name: string, options: { dryRun?: boolean }) => {
+    await installCommand(name, { dryRun: options.dryRun });
+  });
 
 program.parse();
 
