@@ -32,5 +32,13 @@
     "typescript": "^5.4.0",
     "vitest": "^2.0.0"
   },
-  "license": "UNLICENSED"
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "agent-skills",
+    "cli",
+    "ai-agents",
+    "antigravity"
+  ],
+  "license": "MIT"
 }
