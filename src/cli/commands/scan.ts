@@ -1,10 +1,12 @@
 import path from "node:path";
 import { isCancel, multiselect } from "@clack/prompts";
 import pc from "picocolors";
+import { getAgentAdapter } from "../../core/install/adapter.js";
 import { scanWorkspace } from "../../core/detect/scanner.js";
 import { installCommand } from "./install.js";
 
 export interface ScanCommandOptions {
+  agent?: string;
   interactive?: boolean;
   dryRun?: boolean;
   configPath?: string;
@@ -23,6 +25,17 @@ export async function scanCommand(
 ): Promise<number> {
   const log = options.stdout || console.log;
   const errLog = options.stderr || console.error;
+
+  const agentName = options.agent || "agy";
+  let adapter;
+  try {
+    adapter = getAgentAdapter(agentName);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    errLog(pc.red(`Error: ${msg}`));
+    process.exitCode = 1;
+    return 1;
+  }
 
   const workspace = path.resolve(targetDir || process.cwd());
 
@@ -67,7 +80,7 @@ export async function scanCommand(
       let chosenIdentifiers: string[] = [];
       if (options.selectFn) {
         const res = await options.selectFn({
-          message: "Select tools to install into agy:",
+          message: `Select tools to install into ${adapter.displayName}:`,
           options: installableSignals.map((s) => ({
             value: s.identifier,
             label: s.toolName,
@@ -79,7 +92,7 @@ export async function scanCommand(
         }
       } else {
         const answer = await multiselect({
-          message: "Select tools to install into agy (Space to select, Enter to confirm):",
+          message: `Select tools to install into ${adapter.displayName} (Space to select, Enter to confirm):`,
           options: installableSignals.map((s) => ({
             value: s.identifier,
             label: `${s.toolName} (${s.identifier})`,
@@ -95,6 +108,7 @@ export async function scanCommand(
         log("");
         for (const identifier of chosenIdentifiers) {
           await installCommand(identifier, {
+            agent: agentName,
             configPath: options.configPath,
             dryRun: options.dryRun,
             confirmFn: options.confirmFn,
@@ -109,10 +123,9 @@ export async function scanCommand(
 
   log("To inspect or install a detected tool, run:");
   log(`  ${pc.cyan("upakara info <identifier>")}`);
-  log(`  ${pc.cyan("upakara install <identifier>")}`);
-  log(`  ${pc.cyan("upakara scan --interactive")}`);
+  log(`  ${pc.cyan(`upakara install <identifier> --agent ${agentName}`)}`);
+  log(`  ${pc.cyan(`upakara scan --interactive --agent ${agentName}`)}`);
   log("");
 
   return 0;
 }
-

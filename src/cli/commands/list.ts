@@ -1,7 +1,8 @@
 import pc from "picocolors";
-import { getDefaultAgyConfigPath, loadAgyConfig } from "../../core/install/agy.js";
+import { getAgentAdapter } from "../../core/install/adapter.js";
 
 export interface ListCommandOptions {
+  agent?: string;
   configPath?: string;
   json?: boolean;
   stdout?: (msg: string) => void;
@@ -10,8 +11,21 @@ export interface ListCommandOptions {
 
 export async function listCommand(options: ListCommandOptions = {}): Promise<number> {
   const log = options.stdout || console.log;
-  const targetConfigPath = options.configPath || getDefaultAgyConfigPath();
-  const currentConfig = await loadAgyConfig(targetConfigPath);
+  const errLog = options.stderr || console.error;
+
+  const agentName = options.agent || "agy";
+  let adapter;
+  try {
+    adapter = getAgentAdapter(agentName);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    errLog(pc.red(`Error: ${msg}`));
+    process.exitCode = 1;
+    return 1;
+  }
+
+  const targetConfigPath = options.configPath || adapter.getDefaultConfigPath();
+  const currentConfig = await adapter.loadConfig(targetConfigPath);
 
   const servers = currentConfig.mcpServers || {};
   const serverKeys = Object.keys(servers);
@@ -22,7 +36,7 @@ export async function listCommand(options: ListCommandOptions = {}): Promise<num
   }
 
   if (serverKeys.length === 0) {
-    log(`No MCP servers currently configured in agy.`);
+    log(`No MCP servers currently configured in ${adapter.displayName}.`);
     log(pc.dim(`Config file: ${targetConfigPath}`));
     log("");
     log("To discover and install tools, run:");
@@ -32,7 +46,7 @@ export async function listCommand(options: ListCommandOptions = {}): Promise<num
     return 0;
   }
 
-  log(`Configured MCP tools in agy (${serverKeys.length}):`);
+  log(`Configured MCP tools in ${adapter.displayName} (${serverKeys.length}):`);
   log(pc.dim(`Location: ${targetConfigPath}`));
   log("");
 

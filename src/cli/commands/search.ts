@@ -1,11 +1,12 @@
 import pc from "picocolors";
-import { loadCache, saveCache, updateCacheWithServers } from "../../core/cache.js";
+import { isCacheValid, loadCache, saveCache, updateCacheWithServers } from "../../core/cache.js";
 import { type ClientOptions, fetchServers } from "../../core/sources/registry.js";
 import type { ServerManifest } from "../../core/types.js";
 import { formatServerListItem } from "../format.js";
 
 export interface SearchCommandOptions extends ClientOptions {
   cachePath?: string;
+  fetchAll?: boolean;
   stdout?: (msg: string) => void;
   stderr?: (msg: string) => void;
 }
@@ -26,26 +27,43 @@ export async function searchCommand(
 
   let manifests: ServerManifest[] = [];
   let isOfflineFallback = false;
+  let hasMorePages = false;
 
   try {
-    const response = await fetchServers(
-      { search: trimmed, version: "latest" },
-      {
-        baseUrl: options.baseUrl,
-        timeoutMs: options.timeoutMs,
-        fetchFn: options.fetchFn,
+    let cursor: string | undefined = undefined;
+    let keepFetching = true;
+
+    while (keepFetching) {
+      const response = await fetchServers(
+        { search: trimmed, version: "latest", cursor },
+        {
+          baseUrl: options.baseUrl,
+          timeoutMs: options.timeoutMs,
+          fetchFn: options.fetchFn,
+        }
+      );
+
+      const pageManifests = response.servers.map((s) => s.server);
+      manifests.push(...pageManifests);
+
+      // Best-effort cache synchronization
+      try {
+        const existingCache = await loadCache(options.cachePath);
+        const { updatedCache } = updateCacheWithServers(existingCache, response.servers);
+        await saveCache(updatedCache, options.cachePath);
+      } catch {
+        // Non-fatal cache write failure
       }
-    );
 
-    manifests = response.servers.map((s) => s.server);
-
-    // Synchronize to cache in background / best-effort
-    try {
-      const existingCache = await loadCache(options.cachePath);
-      const { updatedCache } = updateCacheWithServers(existingCache, response.servers);
-      await saveCache(updatedCache, options.cachePath);
-    } catch {
-      // Non-fatal cache write failure
+      const nextCursor = response.metadata?.nextCursor;
+      if (options.fetchAll && nextCursor) {
+        cursor = nextCursor;
+      } else {
+        if (nextCursor) {
+          hasMorePages = true;
+        }
+        keepFetching = false;
+      }
     }
   } catch (err: unknown) {
     // Fall back to local cache
@@ -57,6 +75,7 @@ export async function searchCommand(
     }
 
     isOfflineFallback = true;
+    const cacheFresh = isCacheValid(cache);
     const lowerQuery = trimmed.toLowerCase();
     const matched = cache.servers.filter(
       (s) =>
@@ -64,6 +83,10 @@ export async function searchCommand(
         s.description.toLowerCase().includes(lowerQuery)
     );
     manifests = matched.map((s) => s.manifest);
+
+    if (!cacheFresh) {
+      log(pc.dim("Notice: Local cache is older than 24 hours. Connect online to refresh."));
+    }
   }
 
   if (isOfflineFallback) {
@@ -79,6 +102,11 @@ export async function searchCommand(
   log("");
   for (const manifest of manifests) {
     log(formatServerListItem(manifest));
+    log("");
+  }
+
+  if (hasMorePages && !options.fetchAll) {
+    log(pc.dim('Note: More results are available. Pass "--all" to view all pages.'));
     log("");
   }
 

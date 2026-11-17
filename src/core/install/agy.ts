@@ -3,23 +3,19 @@ import os from "node:os";
 import path from "node:path";
 import { pathExists, readJsonSafe } from "../detect/rules.js";
 import type { ArgumentItem, ServerManifest } from "../types.js";
+import type {
+  AgentAdapter,
+  McpConfigFile,
+  McpServerConfig,
+  RemoteConfig,
+  StdioConfig,
+} from "./types.js";
 
-export interface AgyStdioConfig {
-  command: string;
-  args?: string[];
-  env?: Record<string, string>;
-}
-
-export interface AgyRemoteConfig {
-  url: string;
-}
-
-export type AgyServerConfig = AgyStdioConfig | AgyRemoteConfig;
-
-export interface AgyMcpConfigFile {
-  mcpServers?: Record<string, AgyServerConfig>;
-  [key: string]: unknown;
-}
+// Backward-compatible type aliases
+export type AgyStdioConfig = StdioConfig;
+export type AgyRemoteConfig = RemoteConfig;
+export type AgyServerConfig = McpServerConfig;
+export type AgyMcpConfigFile = McpConfigFile;
 
 export function getDefaultAgyConfigPath(): string {
   if (process.env.AGY_MCP_CONFIG_PATH) {
@@ -142,3 +138,24 @@ export async function saveAgyConfig(
 
   return targetPath;
 }
+
+export function getAgySkillsDir(
+  workspaceDir: string = process.cwd(),
+  scope: "project" | "global" = "project"
+): string {
+  if (scope === "global") {
+    return path.join(os.homedir(), ".gemini", "antigravity-cli", "skills");
+  }
+  return path.join(workspaceDir, ".agents", "skills");
+}
+
+export const agyAdapter: AgentAdapter = {
+  id: "agy",
+  displayName: "agy",
+  getDefaultConfigPath: getDefaultAgyConfigPath,
+  loadConfig: loadAgyConfig,
+  saveConfig: saveAgyConfig,
+  buildServerConfig: buildAgyServerConfig,
+  removeServerConfig: removeAgyServerConfig,
+  getSkillsDir: getAgySkillsDir,
+};

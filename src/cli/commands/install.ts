@@ -1,12 +1,7 @@
 import { confirm, isCancel } from "@clack/prompts";
 import pc from "picocolors";
 import { loadCache } from "../../core/cache.js";
-import {
-  buildAgyServerConfig,
-  getDefaultAgyConfigPath,
-  loadAgyConfig,
-  saveAgyConfig,
-} from "../../core/install/agy.js";
+import { getAgentAdapter } from "../../core/install/adapter.js";
 import { createConfigBackup } from "../../core/install/backup.js";
 import { formatConfigDiff } from "../../core/install/diff.js";
 import {
@@ -17,6 +12,7 @@ import {
 import type { ServerManifest } from "../../core/types.js";
 
 export interface InstallCommandOptions extends ClientOptions {
+  agent?: string;
   dryRun?: boolean;
   configPath?: string;
   cachePath?: string;
@@ -35,6 +31,17 @@ export async function installCommand(
   const trimmed = name ? name.trim() : "";
   if (!trimmed) {
     errLog(pc.red("Error: Tool name cannot be empty. Usage: upakara install <name>"));
+    process.exitCode = 1;
+    return 1;
+  }
+
+  const agentName = options.agent || "agy";
+  let adapter;
+  try {
+    adapter = getAgentAdapter(agentName);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    errLog(pc.red(`Error: ${msg}`));
     process.exitCode = 1;
     return 1;
   }
@@ -64,15 +71,15 @@ export async function installCommand(
     }
   }
 
-  // 2. Generate configuration snippet for agy
-  const { key, config } = buildAgyServerConfig(manifest);
-  const targetConfigPath = options.configPath || getDefaultAgyConfigPath();
-  const currentConfig = await loadAgyConfig(targetConfigPath);
+  // 2. Generate configuration snippet for target agent
+  const { key, config } = adapter.buildServerConfig(manifest);
+  const targetConfigPath = options.configPath || adapter.getDefaultConfigPath();
+  const currentConfig = await adapter.loadConfig(targetConfigPath);
   const existingEntry = currentConfig.mcpServers?.[key];
 
   log("");
-  log(pc.bold(`Preparing to install ${pc.cyan(manifest.name)} into agy:`));
-  log(`  ${pc.dim("Target agent:")}  agy (Google Antigravity CLI)`);
+  log(pc.bold(`Preparing to install ${pc.cyan(manifest.name)} into ${adapter.displayName}:`));
+  log(`  ${pc.dim("Target agent:")}  ${adapter.displayName}`);
   log(`  ${pc.dim("Config file:")}   ${targetConfigPath}`);
   log(`  ${pc.dim("Server key:")}    ${key}`);
   log("");
@@ -107,10 +114,10 @@ export async function installCommand(
   // 4. Interactive confirmation
   let confirmed = false;
   if (options.confirmFn) {
-    confirmed = await options.confirmFn(`Install ${manifest.name} into agy?`);
+    confirmed = await options.confirmFn(`Install ${manifest.name} into ${adapter.displayName}?`);
   } else {
     const answer = await confirm({
-      message: `Install ${manifest.name} into agy?`,
+      message: `Install ${manifest.name} into ${adapter.displayName}?`,
       initialValue: false,
     });
     if (isCancel(answer) || !answer) {
@@ -136,10 +143,10 @@ export async function installCommand(
     currentConfig.mcpServers = {};
   }
   currentConfig.mcpServers[key] = config;
-  await saveAgyConfig(currentConfig, targetConfigPath);
+  await adapter.saveConfig(currentConfig, targetConfigPath);
 
-  log(pc.green(`✓ Successfully installed "${key}" into agy!`));
-  log(`Restart agy or start a new session to load the updated tools.`);
+  log(pc.green(`✓ Successfully installed "${key}" into ${adapter.displayName}!`));
+  log(`Restart ${adapter.displayName} or start a new session to load the updated tools.`);
   log("");
 
   return 0;

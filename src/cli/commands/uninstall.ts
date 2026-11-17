@@ -1,15 +1,11 @@
 import { confirm, isCancel } from "@clack/prompts";
 import pc from "picocolors";
-import {
-  getDefaultAgyConfigPath,
-  loadAgyConfig,
-  removeAgyServerConfig,
-  saveAgyConfig,
-} from "../../core/install/agy.js";
+import { getAgentAdapter } from "../../core/install/adapter.js";
 import { createConfigBackup } from "../../core/install/backup.js";
 import { formatRemovalDiff } from "../../core/install/diff.js";
 
 export interface UninstallCommandOptions {
+  agent?: string;
   dryRun?: boolean;
   configPath?: string;
   confirmFn?: (msg: string) => Promise<boolean>;
@@ -31,8 +27,19 @@ export async function uninstallCommand(
     return 1;
   }
 
-  const targetConfigPath = options.configPath || getDefaultAgyConfigPath();
-  const currentConfig = await loadAgyConfig(targetConfigPath);
+  const agentName = options.agent || "agy";
+  let adapter;
+  try {
+    adapter = getAgentAdapter(agentName);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    errLog(pc.red(`Error: ${msg}`));
+    process.exitCode = 1;
+    return 1;
+  }
+
+  const targetConfigPath = options.configPath || adapter.getDefaultConfigPath();
+  const currentConfig = await adapter.loadConfig(targetConfigPath);
 
   // Match direct key or base name (e.g. io.github.owner/tool-name -> tool-name)
   let serverKey = trimmed;
@@ -47,7 +54,7 @@ export async function uninstallCommand(
   if (!existingEntry) {
     errLog(
       pc.red(
-        `Error: Tool "${trimmed}" is not currently configured in agy (${targetConfigPath}).`
+        `Error: Tool "${trimmed}" is not currently configured in ${adapter.displayName} (${targetConfigPath}).`
       )
     );
     process.exitCode = 1;
@@ -55,8 +62,8 @@ export async function uninstallCommand(
   }
 
   log("");
-  log(pc.bold(`Preparing to remove ${pc.cyan(serverKey)} from agy:`));
-  log(`  ${pc.dim("Target agent:")}  agy (Google Antigravity CLI)`);
+  log(pc.bold(`Preparing to remove ${pc.cyan(serverKey)} from ${adapter.displayName}:`));
+  log(`  ${pc.dim("Target agent:")}  ${adapter.displayName}`);
   log(`  ${pc.dim("Config file:")}   ${targetConfigPath}`);
   log(`  ${pc.dim("Server key:")}    ${serverKey}`);
   log("");
@@ -71,10 +78,10 @@ export async function uninstallCommand(
 
   let confirmed = false;
   if (options.confirmFn) {
-    confirmed = await options.confirmFn(`Remove ${serverKey} from agy?`);
+    confirmed = await options.confirmFn(`Remove ${serverKey} from ${adapter.displayName}?`);
   } else {
     const answer = await confirm({
-      message: `Remove ${serverKey} from agy?`,
+      message: `Remove ${serverKey} from ${adapter.displayName}?`,
       initialValue: false,
     });
     if (!isCancel(answer) && answer) {
@@ -93,11 +100,11 @@ export async function uninstallCommand(
     log(pc.dim(`Created backup: ${backup.backupPath}`));
   }
 
-  removeAgyServerConfig(currentConfig, serverKey);
-  await saveAgyConfig(currentConfig, targetConfigPath);
+  adapter.removeServerConfig(currentConfig, serverKey);
+  await adapter.saveConfig(currentConfig, targetConfigPath);
 
-  log(pc.green(`✓ Successfully removed "${serverKey}" from agy!`));
-  log("Restart agy or start a new session to apply changes.");
+  log(pc.green(`✓ Successfully removed "${serverKey}" from ${adapter.displayName}!`));
+  log(`Restart ${adapter.displayName} or start a new session to apply changes.`);
   log("");
 
   return 0;
