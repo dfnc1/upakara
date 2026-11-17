@@ -1,12 +1,15 @@
 import pc from "picocolors";
 import { isCacheValid, loadCache, saveCache, updateCacheWithServers } from "../../core/cache.js";
+import { searchSkills } from "../../core/sources/github.js";
 import { type ClientOptions, fetchServers } from "../../core/sources/registry.js";
+import type { SkillManifest } from "../../core/skills/types.js";
 import type { ServerManifest } from "../../core/types.js";
 import { formatServerListItem } from "../format.js";
 
 export interface SearchCommandOptions extends ClientOptions {
   cachePath?: string;
   fetchAll?: boolean;
+  type?: "all" | "mcp" | "skill";
   stdout?: (msg: string) => void;
   stderr?: (msg: string) => void;
 }
@@ -25,67 +28,87 @@ export async function searchCommand(
     return 1;
   }
 
+  const searchType = options.type || "all";
   let manifests: ServerManifest[] = [];
+  let skills: SkillManifest[] = [];
   let isOfflineFallback = false;
   let hasMorePages = false;
+  let mcpNetworkFailed = false;
 
-  try {
-    let cursor: string | undefined = undefined;
-    let keepFetching = true;
+  // 1. Search MCP Servers (if requested)
+  if (searchType === "all" || searchType === "mcp") {
+    try {
+      let cursor: string | undefined = undefined;
+      let keepFetching = true;
 
-    while (keepFetching) {
-      const response = await fetchServers(
-        { search: trimmed, version: "latest", cursor },
-        {
-          baseUrl: options.baseUrl,
-          timeoutMs: options.timeoutMs,
-          fetchFn: options.fetchFn,
+      while (keepFetching) {
+        const response = await fetchServers(
+          { search: trimmed, version: "latest", cursor },
+          {
+            baseUrl: options.baseUrl,
+            timeoutMs: options.timeoutMs,
+            fetchFn: options.fetchFn,
+          }
+        );
+
+        const pageManifests = response.servers.map((s) => s.server);
+        manifests.push(...pageManifests);
+
+        // Best-effort cache synchronization
+        try {
+          const existingCache = await loadCache(options.cachePath);
+          const { updatedCache } = updateCacheWithServers(existingCache, response.servers);
+          await saveCache(updatedCache, options.cachePath);
+        } catch {
+          // Non-fatal cache write failure
         }
-      );
 
-      const pageManifests = response.servers.map((s) => s.server);
-      manifests.push(...pageManifests);
-
-      // Best-effort cache synchronization
-      try {
-        const existingCache = await loadCache(options.cachePath);
-        const { updatedCache } = updateCacheWithServers(existingCache, response.servers);
-        await saveCache(updatedCache, options.cachePath);
-      } catch {
-        // Non-fatal cache write failure
+        const nextCursor = response.metadata?.nextCursor;
+        if (options.fetchAll && nextCursor) {
+          cursor = nextCursor;
+        } else {
+          if (nextCursor) {
+            hasMorePages = true;
+          }
+          keepFetching = false;
+        }
       }
+    } catch {
+      mcpNetworkFailed = true;
+      // Fall back to local cache
+      const cache = await loadCache(options.cachePath);
+      if (cache && cache.servers.length > 0) {
+        isOfflineFallback = true;
+        const cacheFresh = isCacheValid(cache);
+        const lowerQuery = trimmed.toLowerCase();
+        const matched = cache.servers.filter(
+          (s) =>
+            s.name.toLowerCase().includes(lowerQuery) ||
+            s.description.toLowerCase().includes(lowerQuery)
+        );
+        manifests = matched.map((s) => s.manifest);
 
-      const nextCursor = response.metadata?.nextCursor;
-      if (options.fetchAll && nextCursor) {
-        cursor = nextCursor;
+        if (!cacheFresh) {
+          log(pc.dim("Notice: Local cache is older than 24 hours. Connect online to refresh."));
+        }
       } else {
-        if (nextCursor) {
-          hasMorePages = true;
-        }
-        keepFetching = false;
+        errLog(pc.red("Error: Unable to connect to registry and local cache is empty."));
+        process.exitCode = 1;
+        return 1;
       }
     }
-  } catch (err: unknown) {
-    // Fall back to local cache
-    const cache = await loadCache(options.cachePath);
-    if (!cache || cache.servers.length === 0) {
-      errLog(pc.red("Error: Unable to connect to registry and local cache is empty."));
-      process.exitCode = 1;
-      return 1;
-    }
+  }
 
-    isOfflineFallback = true;
-    const cacheFresh = isCacheValid(cache);
-    const lowerQuery = trimmed.toLowerCase();
-    const matched = cache.servers.filter(
-      (s) =>
-        s.name.toLowerCase().includes(lowerQuery) ||
-        s.description.toLowerCase().includes(lowerQuery)
-    );
-    manifests = matched.map((s) => s.manifest);
-
-    if (!cacheFresh) {
-      log(pc.dim("Notice: Local cache is older than 24 hours. Connect online to refresh."));
+  // 2. Search Skills (if requested)
+  if (!mcpNetworkFailed && (searchType === "all" || searchType === "skill")) {
+    try {
+      const skillResult = await searchSkills(trimmed, {
+        timeoutMs: options.timeoutMs,
+        fetchFn: options.fetchFn,
+      });
+      skills = skillResult.skills;
+    } catch {
+      // Non-fatal skill search error
     }
   }
 
@@ -93,20 +116,49 @@ export async function searchCommand(
     log(pc.yellow("[offline] Showing results from local cache."));
   }
 
-  if (manifests.length === 0) {
+  const totalResults = manifests.length + skills.length;
+  if (totalResults === 0) {
     log(`No tools found matching "${trimmed}".`);
     return 0;
   }
 
-  log(`Found ${manifests.length} tool${manifests.length === 1 ? "" : "s"}:`);
-  log("");
-  for (const manifest of manifests) {
-    log(formatServerListItem(manifest));
+  if (skills.length === 0) {
+    log(`Found ${manifests.length} tool${manifests.length === 1 ? "" : "s"}:`);
     log("");
+    for (const manifest of manifests) {
+      log(formatServerListItem(manifest));
+      log("");
+    }
+  } else {
+    log(`Found ${totalResults} match${totalResults === 1 ? "" : "es"} for "${trimmed}":`);
+    log("");
+
+    if (manifests.length > 0) {
+      log(pc.bold(pc.green(`● MCP Servers (${manifests.length})`)));
+      log("");
+      for (const manifest of manifests) {
+        log(formatServerListItem(manifest));
+        log("");
+      }
+    }
+
+    log(pc.bold(pc.magenta(`● Agent Skills (${skills.length})`)));
+    log("");
+    for (const skill of skills) {
+      const authorText = skill.author ? pc.dim(` by @${skill.author}`) : "";
+      log(`  ${pc.bold(pc.cyan(skill.name))} ${pc.magenta("[skill]")}${authorText}`);
+      if (skill.description) {
+        log(`    ${skill.description}`);
+      }
+      if (skill.repository) {
+        log(`    ${pc.dim("Repo:")} ${skill.repository}`);
+      }
+      log("");
+    }
   }
 
   if (hasMorePages && !options.fetchAll) {
-    log(pc.dim('Note: More results are available. Pass "--all" to view all pages.'));
+    log(pc.dim('Note: More MCP results are available. Pass "--all" to view all pages.'));
     log("");
   }
 

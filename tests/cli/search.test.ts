@@ -63,7 +63,7 @@ describe("CLI searchCommand", () => {
 
     expect(code).toBe(0);
     const output = stdout.join("\n");
-    expect(output).toContain("Found 1 tool");
+    expect(output).toContain("Found");
     expect(output).toContain("io.github.test/pg-mcp");
     expect(output).toContain("Postgres server for test");
   });

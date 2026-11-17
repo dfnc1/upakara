@@ -4,6 +4,9 @@ import { loadCache } from "../../core/cache.js";
 import { getAgentAdapter } from "../../core/install/adapter.js";
 import { createConfigBackup } from "../../core/install/backup.js";
 import { formatConfigDiff } from "../../core/install/diff.js";
+import { installSkill } from "../../core/install/skill.js";
+import { CURATED_SKILLS } from "../../core/sources/curated-skills.js";
+import { fetchSkillManifest, searchSkills } from "../../core/sources/github.js";
 import {
   type ClientOptions,
   fetchServerDetails,
@@ -13,6 +16,7 @@ import type { ServerManifest } from "../../core/types.js";
 
 export interface InstallCommandOptions extends ClientOptions {
   agent?: string;
+  scope?: "project" | "global";
   dryRun?: boolean;
   configPath?: string;
   cachePath?: string;
@@ -46,6 +50,61 @@ export async function installCommand(
     return 1;
   }
 
+  // --- Check if installing as a SKILL ---
+  // A name is treated as a skill if prefixed with `skill:` or matches curated skills
+  const isSkillExplicit = trimmed.startsWith("skill:");
+  const skillIdentifier = isSkillExplicit ? trimmed.replace(/^skill:/, "") : trimmed;
+
+  const curatedSkill = CURATED_SKILLS.find(
+    (s) => s.name.toLowerCase() === skillIdentifier.toLowerCase()
+  );
+
+  if (isSkillExplicit || curatedSkill) {
+    let skillManifest = curatedSkill;
+    if (!skillManifest) {
+      // Try searching GitHub for skill
+      const ghResults = await searchSkills(skillIdentifier, {
+        timeoutMs: options.timeoutMs,
+        fetchFn: options.fetchFn,
+      });
+      const match = ghResults.skills.find(
+        (s) => s.name.toLowerCase() === skillIdentifier.toLowerCase()
+      );
+      if (match) {
+        skillManifest = match;
+      }
+    }
+
+    if (skillManifest) {
+      // Attempt to load full raw markdown if remote source available
+      if (skillManifest.sourceUrl && !skillManifest.rawContent) {
+        try {
+          skillManifest = await fetchSkillManifest(skillManifest.sourceUrl, {
+            timeoutMs: options.timeoutMs,
+            fetchFn: options.fetchFn,
+          });
+        } catch {
+          // Use basic manifest if remote fetch fails
+        }
+      }
+
+      return await installSkill(skillManifest, adapter, {
+        scope: options.scope || "project",
+        dryRun: options.dryRun,
+        confirmFn: options.confirmFn,
+        stdout: log,
+        stderr: errLog,
+      });
+    }
+
+    if (isSkillExplicit) {
+      errLog(pc.red(`Error: Skill "${skillIdentifier}" not found.`));
+      process.exitCode = 1;
+      return 1;
+    }
+  }
+
+  // --- Otherwise, install as MCP Server ---
   // 1. Fetch manifest
   let manifest: ServerManifest | null = null;
   try {

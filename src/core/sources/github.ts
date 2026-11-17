@@ -1,0 +1,154 @@
+import { parseSkillMarkdown } from "../skills/parser.js";
+import type { SkillManifest, SkillSearchResult } from "../skills/types.js";
+import { CURATED_SKILLS } from "./curated-skills.js";
+
+export interface GithubSearchOptions {
+  token?: string;
+  timeoutMs?: number;
+  fetchFn?: typeof fetch;
+}
+
+export const GITHUB_API_BASE = "https://api.github.com";
+
+interface GithubCodeSearchItem {
+  name: string;
+  path: string;
+  html_url: string;
+  repository: {
+    full_name: string;
+    owner: {
+      login: string;
+    };
+    description: string | null;
+  };
+}
+
+interface GithubCodeSearchResponse {
+  total_count: number;
+  items: GithubCodeSearchItem[];
+}
+
+/**
+ * Searches skills from GitHub code search API, falling back to curated list if unavailable.
+ */
+export async function searchSkills(
+  query: string,
+  options: GithubSearchOptions = {}
+): Promise<SkillSearchResult> {
+  const trimmed = query.trim().toLowerCase();
+  const token = options.token || process.env.GITHUB_TOKEN;
+  const timeoutMs = options.timeoutMs ?? 5000;
+  const fetchImpl = options.fetchFn || globalThis.fetch;
+
+  // 1. Check curated list matches first
+  const curatedMatches = CURATED_SKILLS.filter(
+    (s) =>
+      s.name.toLowerCase().includes(trimmed) ||
+      s.description.toLowerCase().includes(trimmed)
+  );
+
+  // 2. Query GitHub Search API
+  const searchUrl = new URL("/search/code", GITHUB_API_BASE);
+  searchUrl.searchParams.set("q", `filename:SKILL.md ${trimmed}`);
+  searchUrl.searchParams.set("per_page", "5");
+
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github.v3+json",
+    "User-Agent": "upakara/0.0.1",
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetchImpl(searchUrl.toString(), {
+      signal: controller.signal,
+      headers,
+    });
+    clearTimeout(timer);
+
+    if (!res.ok) {
+      // Non-200 (rate limit or auth) -> fall back gracefully to curated skills
+      return {
+        skills: curatedMatches,
+        source: "curated",
+      };
+    }
+
+    const data = (await res.json()) as GithubCodeSearchResponse;
+    const githubSkills: SkillManifest[] = (data.items || []).map((item) => {
+      const repoFullName = item.repository?.full_name || "unknown/repo";
+      const parts = item.path.split("/");
+      // E.g., skills/database/SKILL.md -> database
+      const folderName = parts.length > 1 ? parts[parts.length - 2] : parts[0].replace(".md", "");
+
+      // Raw URL to fetch SKILL.md directly
+      const rawUrl = `https://raw.githubusercontent.com/${repoFullName}/main/${item.path}`;
+
+      return {
+        name: folderName,
+        description: item.repository?.description || `Skill from ${repoFullName}`,
+        repository: repoFullName,
+        author: item.repository?.owner?.login,
+        sourceUrl: rawUrl,
+      };
+    });
+
+    // Merge GitHub results with curated matches, avoiding duplicates by name
+    const combined = [...curatedMatches];
+    for (const gh of githubSkills) {
+      if (!combined.some((s) => s.name.toLowerCase() === gh.name.toLowerCase())) {
+        combined.push(gh);
+      }
+    }
+
+    return {
+      skills: combined,
+      source: "github",
+    };
+  } catch {
+    clearTimeout(timer);
+    // On network failure, fall back to curated skills
+    return {
+      skills: curatedMatches,
+      source: "curated",
+    };
+  }
+}
+
+/**
+ * Fetches the raw SKILL.md markdown content from source URL and parses it.
+ */
+export async function fetchSkillManifest(
+  sourceUrl: string,
+  options: { timeoutMs?: number; fetchFn?: typeof fetch } = {}
+): Promise<SkillManifest> {
+  const fetchImpl = options.fetchFn || globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? 5000;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetchImpl(sourceUrl, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent": "upakara/0.0.1",
+      },
+    });
+    clearTimeout(timer);
+
+    if (!res.ok) {
+      throw new Error(`Failed to fetch skill from ${sourceUrl}: HTTP ${res.status}`);
+    }
+
+    const markdown = await res.text();
+    return parseSkillMarkdown(markdown, { sourceUrl });
+  } catch (err) {
+    clearTimeout(timer);
+    throw err;
+  }
+}
