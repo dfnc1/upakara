@@ -10,28 +10,64 @@ export const EnvironmentVariableSchema = z.object({
 
 export type EnvironmentVariable = z.infer<typeof EnvironmentVariableSchema>;
 
+export const ArgumentItemSchema = z.union([
+  z.string(),
+  z.object({
+    type: z.string().optional(),
+    value: z.string().optional(),
+    valueHint: z.string().optional(),
+    description: z.string().optional(),
+    isRequired: z.boolean().optional(),
+    isSecret: z.boolean().optional(),
+    name: z.string().optional(),
+  }),
+]);
+
+export type ArgumentItem = z.infer<typeof ArgumentItemSchema>;
+
 export const PackageTransportSchema = z.object({
-  type: z.enum(["stdio", "streamable-http", "sse"]).or(z.string()),
+  type: z.string(),
+  url: z.string().optional(),
+  headers: z.record(z.string(), z.string()).optional(),
 });
 
 export type PackageTransport = z.infer<typeof PackageTransportSchema>;
 
 export const PackageSchema = z.object({
-  registryType: z.string(),
+  registryType: z.string().optional(),
+  registryBaseUrl: z.string().optional(),
   identifier: z.string(),
-  version: z.string(),
+  version: z.string().optional(),
   transport: PackageTransportSchema.optional(),
   runtimeHint: z.string().optional(),
-  packageArguments: z.array(z.string()).optional(),
+  packageArguments: z.array(ArgumentItemSchema).optional(),
+  runtimeArguments: z.array(ArgumentItemSchema).optional(),
   environmentVariables: z.array(EnvironmentVariableSchema).optional(),
 });
 
 export type Package = z.infer<typeof PackageSchema>;
 
+export const RemoteHeaderItemSchema = z.object({
+  name: z.string(),
+  description: z.string().optional(),
+  isRequired: z.boolean().optional(),
+  isSecret: z.boolean().optional(),
+  value: z.string().optional(),
+});
+
+export type RemoteHeaderItem = z.infer<typeof RemoteHeaderItemSchema>;
+
+export const RemoteHeadersSchema = z.union([
+  z.record(z.string(), z.string()),
+  z.array(RemoteHeaderItemSchema),
+]);
+
+export type RemoteHeaders = z.infer<typeof RemoteHeadersSchema>;
+
 export const RemoteSchema = z.object({
   type: z.enum(["streamable-http", "sse"]).or(z.string()),
   url: z.string().url(),
-  headers: z.record(z.string(), z.string()).optional(),
+  headers: RemoteHeadersSchema.optional(),
 });
 
 export type Remote = z.infer<typeof RemoteSchema>;
