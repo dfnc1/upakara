@@ -1,8 +1,18 @@
 import path from "node:path";
+import { isCancel, multiselect } from "@clack/prompts";
 import pc from "picocolors";
 import { scanWorkspace } from "../../core/detect/scanner.js";
+import { installCommand } from "./install.js";
 
 export interface ScanCommandOptions {
+  interactive?: boolean;
+  dryRun?: boolean;
+  configPath?: string;
+  confirmFn?: (msg: string) => Promise<boolean>;
+  selectFn?: (options: {
+    message: string;
+    options: Array<{ value: string; label: string; hint?: string }>;
+  }) => Promise<string[] | symbol>;
   stdout?: (msg: string) => void;
   stderr?: (msg: string) => void;
 }
@@ -50,10 +60,59 @@ export async function scanCommand(
     log("");
   }
 
+  // Interactive selection prompt
+  if (options.interactive) {
+    const installableSignals = result.signals.filter((s) => s.toolType === "mcp");
+    if (installableSignals.length > 0) {
+      let chosenIdentifiers: string[] = [];
+      if (options.selectFn) {
+        const res = await options.selectFn({
+          message: "Select tools to install into agy:",
+          options: installableSignals.map((s) => ({
+            value: s.identifier,
+            label: s.toolName,
+            hint: s.identifier,
+          })),
+        });
+        if (Array.isArray(res)) {
+          chosenIdentifiers = res;
+        }
+      } else {
+        const answer = await multiselect({
+          message: "Select tools to install into agy (Space to select, Enter to confirm):",
+          options: installableSignals.map((s) => ({
+            value: s.identifier,
+            label: `${s.toolName} (${s.identifier})`,
+          })),
+          required: false,
+        });
+        if (!isCancel(answer) && Array.isArray(answer)) {
+          chosenIdentifiers = answer as string[];
+        }
+      }
+
+      if (chosenIdentifiers.length > 0) {
+        log("");
+        for (const identifier of chosenIdentifiers) {
+          await installCommand(identifier, {
+            configPath: options.configPath,
+            dryRun: options.dryRun,
+            confirmFn: options.confirmFn,
+            stdout: log,
+            stderr: errLog,
+          });
+        }
+        return 0;
+      }
+    }
+  }
+
   log("To inspect or install a detected tool, run:");
   log(`  ${pc.cyan("upakara info <identifier>")}`);
   log(`  ${pc.cyan("upakara install <identifier>")}`);
+  log(`  ${pc.cyan("upakara scan --interactive")}`);
   log("");
 
   return 0;
 }
+

@@ -99,6 +99,18 @@ export function buildAgyServerConfig(manifest: ServerManifest): {
   };
 }
 
+export function removeAgyServerConfig(
+  config: AgyMcpConfigFile,
+  serverKey: string
+): { removed: boolean; existingConfig?: AgyServerConfig } {
+  if (!config.mcpServers || !config.mcpServers[serverKey]) {
+    return { removed: false };
+  }
+  const existingConfig = config.mcpServers[serverKey];
+  delete config.mcpServers[serverKey];
+  return { removed: true, existingConfig };
+}
+
 export async function loadAgyConfig(customPath?: string): Promise<AgyMcpConfigFile> {
   const targetPath = customPath || getDefaultAgyConfigPath();
   const exists = await pathExists(targetPath);

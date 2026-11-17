@@ -18,3 +18,8 @@ export function formatConfigDiff(
 
   return lines.join("\n");
 }
+
+export function formatRemovalDiff(serverKey: string, existingConfig: AgyServerConfig): string {
+  return pc.red(`- "${serverKey}": ${JSON.stringify(existingConfig, null, 2)}`);
+}
+

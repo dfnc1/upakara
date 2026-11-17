@@ -101,6 +101,24 @@ upakara install io.github.contextflo/postgres-mcp --dry-run
 upakara install io.github.contextflo/postgres-mcp
 ```
 
+### 6. `upakara uninstall <name> [--dry-run]` (alias `remove`)
+Safely remove a tool from your AI coding agent (`agy`):
+
+```bash
+# Preview removal diff without writing:
+upakara uninstall postgres-mcp --dry-run
+
+# Remove with confirmation (creates backup first):
+upakara uninstall postgres-mcp
+```
+
+### 7. Interactive Onboarding (`scan -i`)
+Scan the workspace and immediately select which detected tools to install:
+
+```bash
+upakara scan --interactive
+```
+
 ---
 
 ## Safety Model

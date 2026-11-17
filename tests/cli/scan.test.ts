@@ -70,4 +70,28 @@ describe("CLI scanCommand", () => {
     expect(code).toBe(1);
     expect(stderr.join("\n")).toContain("Workspace directory does not exist");
   });
+
+  it("supports interactive selection and triggers install for chosen tools", async () => {
+    const stdout: string[] = [];
+    await fs.writeFile(
+      path.join(tempDir, "package.json"),
+      JSON.stringify({ dependencies: { pg: "^8.0.0" } }),
+      "utf-8"
+    );
+
+    const configFile = path.join(tempDir, "mcp_config.json");
+
+    const code = await scanCommand(tempDir, {
+      interactive: true,
+      configPath: configFile,
+      confirmFn: async () => false, // Simulate user viewing diff then cancelling
+      selectFn: async () => ["io.github.contextflo/postgres-mcp"],
+      stdout: (msg) => stdout.push(msg),
+    });
+
+    expect(code).toBe(0);
+    const output = stdout.join("\n");
+    expect(output).toContain("Preparing to install io.github.contextflo/postgres-mcp into agy");
+    expect(output).toContain("Installation cancelled.");
+  });
 });

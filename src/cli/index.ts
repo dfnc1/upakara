@@ -5,6 +5,7 @@ import { installCommand } from "./commands/install.js";
 import { newCommand } from "./commands/new.js";
 import { scanCommand } from "./commands/scan.js";
 import { searchCommand } from "./commands/search.js";
+import { uninstallCommand } from "./commands/uninstall.js";
 
 const program = new Command();
 program
@@ -36,8 +37,9 @@ program
 program
   .command("scan [dir]")
   .description("Suggest tools for this project")
-  .action(async (dir?: string) => {
-    await scanCommand(dir);
+  .option("-i, --interactive", "prompt to install detected tools interactively")
+  .action(async (dir: string | undefined, options: { interactive?: boolean }) => {
+    await scanCommand(dir, { interactive: options.interactive });
   });
 
 program
@@ -46,6 +48,15 @@ program
   .option("--dry-run", "preview changes without writing config")
   .action(async (name: string, options: { dryRun?: boolean }) => {
     await installCommand(name, { dryRun: options.dryRun });
+  });
+
+program
+  .command("uninstall <name>")
+  .alias("remove")
+  .description("Remove a tool from agy configuration")
+  .option("--dry-run", "preview changes without writing config")
+  .action(async (name: string, options: { dryRun?: boolean }) => {
+    await uninstallCommand(name, { dryRun: options.dryRun });
   });
 
 program.parse();
