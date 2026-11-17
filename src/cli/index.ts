@@ -2,6 +2,7 @@
 import { Command } from "commander";
 import { infoCommand } from "./commands/info.js";
 import { newCommand } from "./commands/new.js";
+import { scanCommand } from "./commands/scan.js";
 import { searchCommand } from "./commands/search.js";
 
 const program = new Command();
@@ -31,15 +32,17 @@ program
     await newCommand();
   });
 
+program
+  .command("scan [dir]")
+  .description("Suggest tools for this project")
+  .action(async (dir?: string) => {
+    await scanCommand(dir);
+  });
+
 // Stubs for subsequent milestones
 const todo = (name: string) => () => {
-  console.log(`${name}: planned for upcoming milestone (M3: scan, M4: install)`);
+  console.log(`${name}: planned for upcoming milestone (M4: install)`);
 };
-
-program
-  .command("scan")
-  .description("Suggest tools for this project")
-  .action(todo("scan"));
 
 program
   .command("install <name>")

@@ -9,4 +9,6 @@
 - Project License: Recommended MIT (standard permissive open-source license for developer tooling).
 - Tech Stack Choice (2026-11-17): Keep TypeScript / Node for MVP rather than rewriting to Rust or Go immediately. Upakara is bound by network I/O and interactive prompt confirmation, and needs rapid Zod schema evolution and zero-friction `npx` distribution without cross-compilation matrix overhead.
 - Schema Adaptations (2026-11-17): Accommodate official registry schema variations (`packageArguments` as objects with `valueHint`/`description`, `runtimeArguments`, optional package `version`, and `remotes.headers` as either key-value object or header array).
+- Detection Rules (2026-11-17): Implemented deterministic workspace signal matching in `rules.ts` (PostgreSQL, Docker, GitHub, Redis, Document Processing) with deduplication by tool identifier.
+
 
