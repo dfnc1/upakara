@@ -112,7 +112,19 @@ upakara uninstall postgres-mcp --dry-run
 upakara uninstall postgres-mcp
 ```
 
-### 7. Interactive Onboarding (`scan -i`)
+### 7. `upakara list` (alias `ls`)
+Inspect all MCP servers currently configured in your AI coding agent (`agy`):
+
+```bash
+upakara list
+# Or with alias:
+upakara ls
+
+# Machine-readable JSON output:
+upakara list --json
+```
+
+### 8. Interactive Onboarding (`scan -i`)
 Scan the workspace and immediately select which detected tools to install:
 
 ```bash

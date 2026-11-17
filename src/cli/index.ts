@@ -2,6 +2,7 @@
 import { Command } from "commander";
 import { infoCommand } from "./commands/info.js";
 import { installCommand } from "./commands/install.js";
+import { listCommand } from "./commands/list.js";
 import { newCommand } from "./commands/new.js";
 import { scanCommand } from "./commands/scan.js";
 import { searchCommand } from "./commands/search.js";
@@ -40,6 +41,15 @@ program
   .option("-i, --interactive", "prompt to install detected tools interactively")
   .action(async (dir: string | undefined, options: { interactive?: boolean }) => {
     await scanCommand(dir, { interactive: options.interactive });
+  });
+
+program
+  .command("list")
+  .alias("ls")
+  .description("List installed MCP tools in agy configuration")
+  .option("--json", "output list as raw JSON")
+  .action(async (options: { json?: boolean }) => {
+    await listCommand({ json: options.json });
   });
 
 program
