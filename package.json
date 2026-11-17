@@ -3,9 +3,16 @@
   "version": "0.0.1",
   "description": "Detect and install the MCP servers and agent skills your project needs.",
   "type": "module",
-  "bin": { "upakara": "dist/index.js", "upk": "dist/index.js" },
-  "files": ["dist"],
-  "engines": { "node": ">=20" },
+  "bin": {
+    "upakara": "dist/index.js",
+    "upk": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "tsup src/cli/index.ts --format esm --out-dir dist --clean",
     "dev": "tsx src/cli/index.ts",
@@ -15,7 +22,7 @@
   "dependencies": {
     "@clack/prompts": "^0.7.0",
     "commander": "^12.0.0",
-    "zod": "^3.23.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

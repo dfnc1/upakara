@@ -23,32 +23,29 @@ user's project, and installs.
 Later it will also be exposed to AI agents (MCP server and/or skill) so an
 agent can ask "what tools does this project need?" without memorizing them.
 
-## Target agent (OWNER MUST FILL IN)
-TARGET_AGENT = [TODO(owner): e.g. the AI coding agent you use daily]
-Everywhere this file says TARGET_AGENT, it means this single agent.
-MVP supports exactly one target agent. Pick the one the owner uses daily,
-because `install` must be tested on a real setup. Once chosen, replace
-TARGET_AGENT in all files (AGENTS.md, docs/, prompts/) with its real name.
-This file (AGENTS.md) is agent-neutral; if the chosen agent expects a
-different context file name, create a thin file that points to this one.
+## Target agent
+TARGET_AGENT = agy (Google Antigravity CLI)
+Everywhere this file says agy, it means this single agent.
+MVP supports exactly one target agent: agy (tested locally on WSL).
+This file (AGENTS.md) is agent-neutral and natively loaded by agy.
 
 ## Goals (MVP)
 1. `search <query>`: search MCP servers from the official registry.
 2. `info <name>`: description, install method, required auth, source URL.
 3. `install <name>`: show exactly what will be written/run, ask y/n, then write
-   config for ONE target agent: TARGET_AGENT.
+   config for ONE target agent: agy.
 4. `scan`: read project files, suggest tools using simple rules.
 5. `new`: list entries not seen since last run (local cache diff).
 
 ## Non-goals (do NOT build in MVP)
 - Hosting our own registry/database server, web UI, accounts, telemetry
-- Agents other than TARGET_AGENT
+- Agents other than agy
 - AI-based recommendation (rules only for now)
 - Auto-running installs without confirmation. Never.
 
 ## Users
-Developers who use AI coding agents (starting with TARGET_AGENT) and don't know
-which MCP servers/skills their project needs. [TODO(owner): refine]
+Developers who use AI coding agents (starting with agy) and don't know
+which MCP servers/skills their project needs.
 
 ## Tech stack
 - TypeScript, Node 20+, ESM
@@ -100,14 +97,14 @@ Record verified findings in docs/sources.md before coding against them.
 
 ## Definition of done (MVP)
 - All 5 commands work on a clean machine via npx
-- `install` tested against a real TARGET_AGENT setup, with backup and dry-run
+- `install` tested against a real agy setup, with backup and dry-run
 - README with install, usage, safety model
 - Core has tests; registry responses validated by schema
 
 ## Open questions (agent: ask the owner, don't assume)
-- Final npm package name availability (`upakara`?) and license
-- Exact TARGET_AGENT config locations/formats (verify from official docs)
-- Output language for CLI (English vs Indonesian)
+- Final npm package name availability (`upakara` is verified available) and license (recommended: MIT)
+- Exact agy config locations/formats (verified from local and official docs)
+- Output language for CLI (English vs Indonesian - recommended: English first)
 
 ## Working agreement for the AI agent
 - Before coding: read this file, propose a short plan, wait for approval.
