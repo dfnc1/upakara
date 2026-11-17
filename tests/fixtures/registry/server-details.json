@@ -1,0 +1,31 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.contextflo/postgres-mcp",
+  "description": "Read-only Postgres: drop-in for the archived server-postgres, with schema context.",
+  "title": "Postgres (read-only)",
+  "repository": {
+    "url": "https://github.com/contextflo/postgres-mcp",
+    "source": "github"
+  },
+  "version": "0.1.4",
+  "websiteUrl": "https://contextflo.com/postgres-mcp",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@contextflo/postgres-mcp",
+      "version": "0.1.4",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "description": "Postgres connection string. Use a read-only role.",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": true,
+          "name": "DATABASE_URL"
+        }
+      ]
+    }
+  ]
+}
