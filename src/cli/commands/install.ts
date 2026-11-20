@@ -18,6 +18,8 @@ export interface InstallCommandOptions extends ClientOptions {
   agent?: string;
   scope?: "project" | "global";
   dryRun?: boolean;
+  workspaceDir?: string;
+  skillsTargetDir?: string;
   configPath?: string;
   cachePath?: string;
   confirmFn?: (msg: string) => Promise<boolean>;
@@ -51,9 +53,11 @@ export async function installCommand(
   }
 
   // --- Check if installing as a SKILL ---
-  // A name is treated as a skill if prefixed with `skill:` or matches curated skills
-  const isSkillExplicit = trimmed.startsWith("skill:");
-  const skillIdentifier = isSkillExplicit ? trimmed.replace(/^skill:/, "") : trimmed;
+  // A name is treated as a skill if prefixed with `skill:` or `skills/` or matches curated skills
+  const isSkillExplicit = trimmed.startsWith("skill:") || trimmed.startsWith("skills/");
+  const skillIdentifier = isSkillExplicit
+    ? trimmed.replace(/^(?:skill:|skills\/)/, "")
+    : trimmed;
 
   const curatedSkill = CURATED_SKILLS.find(
     (s) => s.name.toLowerCase() === skillIdentifier.toLowerCase()
@@ -91,6 +95,8 @@ export async function installCommand(
       return await installSkill(skillManifest, adapter, {
         scope: options.scope || "project",
         dryRun: options.dryRun,
+        workspaceDir: options.workspaceDir,
+        targetDir: options.skillsTargetDir,
         confirmFn: options.confirmFn,
         stdout: log,
         stderr: errLog,

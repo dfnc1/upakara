@@ -2,14 +2,17 @@ import path from "node:path";
 import { isCancel, multiselect } from "@clack/prompts";
 import pc from "picocolors";
 import { getAgentAdapter } from "../../core/install/adapter.js";
+import type { DetectionSignal } from "../../core/detect/rules.js";
 import { scanWorkspace } from "../../core/detect/scanner.js";
 import { installCommand } from "./install.js";
 
 export interface ScanCommandOptions {
   agent?: string;
+  scope?: "project" | "global";
   interactive?: boolean;
   dryRun?: boolean;
   configPath?: string;
+  skillsTargetDir?: string;
   confirmFn?: (msg: string) => Promise<boolean>;
   selectFn?: (options: {
     message: string;
@@ -17,6 +20,17 @@ export interface ScanCommandOptions {
   }) => Promise<string[] | symbol>;
   stdout?: (msg: string) => void;
   stderr?: (msg: string) => void;
+}
+
+function printSignal(signal: DetectionSignal, log: (msg: string) => void): void {
+  const typeBadge =
+    signal.toolType === "mcp" ? pc.green("[mcp]") : pc.magenta(`[${signal.toolType}]`);
+  const title = `${pc.bold(pc.cyan(signal.toolName))} ${typeBadge} ${pc.dim(`(${signal.identifier})`)}`;
+  log(`  ● ${title}`);
+  log(`    ${pc.dim("Matched:")}     ${signal.matchedFile}`);
+  log(`    ${pc.dim("Reason:")}      ${signal.reason}`);
+  log(`    ${pc.dim("Description:")} ${signal.description}`);
+  log("");
 }
 
 export async function scanCommand(
@@ -53,75 +67,84 @@ export async function scanCommand(
     return 0;
   }
 
+  const mcpSignals = result.signals.filter((s) => s.toolType === "mcp");
+  const skillSignals = result.signals.filter((s) => s.toolType === "skill");
+
   log(`Scanning workspace: ${pc.dim(result.workspaceDir)}`);
   log("");
   log(
     pc.bold(
-      `Detected ${result.signals.length} project signal${result.signals.length === 1 ? "" : "s"}:`
+      `Detected ${result.signals.length} project signal${result.signals.length === 1 ? "" : "s"} (${mcpSignals.length} MCP, ${skillSignals.length} Skill):`
     )
   );
   log("");
 
-  for (const signal of result.signals) {
-    const typeBadge =
-      signal.toolType === "mcp" ? pc.green("[mcp]") : pc.magenta(`[${signal.toolType}]`);
-    const title = `${pc.bold(pc.cyan(signal.toolName))} ${typeBadge} ${pc.dim(`(${signal.identifier})`)}`;
-    log(`  ● ${title}`);
-    log(`    ${pc.dim("Matched:")}     ${signal.matchedFile}`);
-    log(`    ${pc.dim("Reason:")}      ${signal.reason}`);
-    log(`    ${pc.dim("Description:")} ${signal.description}`);
+  if (mcpSignals.length > 0) {
+    log(pc.bold(pc.green(`● Recommended MCP Servers (${mcpSignals.length})`)));
     log("");
-  }
-
-  // Interactive selection prompt
-  if (options.interactive) {
-    const installableSignals = result.signals.filter((s) => s.toolType === "mcp");
-    if (installableSignals.length > 0) {
-      let chosenIdentifiers: string[] = [];
-      if (options.selectFn) {
-        const res = await options.selectFn({
-          message: `Select tools to install into ${adapter.displayName}:`,
-          options: installableSignals.map((s) => ({
-            value: s.identifier,
-            label: s.toolName,
-            hint: s.identifier,
-          })),
-        });
-        if (Array.isArray(res)) {
-          chosenIdentifiers = res;
-        }
-      } else {
-        const answer = await multiselect({
-          message: `Select tools to install into ${adapter.displayName} (Space to select, Enter to confirm):`,
-          options: installableSignals.map((s) => ({
-            value: s.identifier,
-            label: `${s.toolName} (${s.identifier})`,
-          })),
-          required: false,
-        });
-        if (!isCancel(answer) && Array.isArray(answer)) {
-          chosenIdentifiers = answer as string[];
-        }
-      }
-
-      if (chosenIdentifiers.length > 0) {
-        log("");
-        for (const identifier of chosenIdentifiers) {
-          await installCommand(identifier, {
-            agent: agentName,
-            configPath: options.configPath,
-            dryRun: options.dryRun,
-            confirmFn: options.confirmFn,
-            stdout: log,
-            stderr: errLog,
-          });
-        }
-        return 0;
-      }
+    for (const signal of mcpSignals) {
+      printSignal(signal, log);
     }
   }
 
-  log("To inspect or install a detected tool, run:");
+  if (skillSignals.length > 0) {
+    log(pc.bold(pc.magenta(`● Recommended Agent Skills (${skillSignals.length})`)));
+    log("");
+    for (const signal of skillSignals) {
+      printSignal(signal, log);
+    }
+  }
+
+  // Interactive selection prompt (supports both MCP servers and Agent Skills)
+  if (options.interactive && result.signals.length > 0) {
+    const orderedSignals = [...mcpSignals, ...skillSignals];
+    let chosenIdentifiers: string[] = [];
+    if (options.selectFn) {
+      const res = await options.selectFn({
+        message: `Select tools and skills to install into ${adapter.displayName}:`,
+        options: orderedSignals.map((s) => ({
+          value: s.identifier,
+          label: `[${s.toolType}] ${s.toolName}`,
+          hint: s.identifier,
+        })),
+      });
+      if (Array.isArray(res)) {
+        chosenIdentifiers = res;
+      }
+    } else {
+      const answer = await multiselect({
+        message: `Select tools and skills to install into ${adapter.displayName} (Space to select, Enter to confirm):`,
+        options: orderedSignals.map((s) => ({
+          value: s.identifier,
+          label: `[${s.toolType}] ${s.toolName} (${s.identifier})`,
+        })),
+        required: false,
+      });
+      if (!isCancel(answer) && Array.isArray(answer)) {
+        chosenIdentifiers = answer as string[];
+      }
+    }
+
+    if (chosenIdentifiers.length > 0) {
+      log("");
+      for (const identifier of chosenIdentifiers) {
+        await installCommand(identifier, {
+          agent: agentName,
+          scope: options.scope || "project",
+          workspaceDir: result.workspaceDir,
+          skillsTargetDir: options.skillsTargetDir,
+          configPath: options.configPath,
+          dryRun: options.dryRun,
+          confirmFn: options.confirmFn,
+          stdout: log,
+          stderr: errLog,
+        });
+      }
+      return 0;
+    }
+  }
+
+  log("To inspect or install a detected tool or skill, run:");
   log(`  ${pc.cyan("upakara info <identifier>")}`);
   log(`  ${pc.cyan(`upakara install <identifier> --agent ${agentName}`)}`);
   log(`  ${pc.cyan(`upakara scan --interactive --agent ${agentName}`)}`);

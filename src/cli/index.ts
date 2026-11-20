@@ -16,10 +16,15 @@ program
 
 program
   .command("search <query>")
-  .description("Search MCP servers")
+  .description("Search MCP servers and agent skills")
   .option("--all", "fetch all pages of search results")
-  .action(async (query: string, options: { all?: boolean }) => {
-    await searchCommand(query, { fetchAll: options.all });
+  .option("-t, --type <type>", "filter results by type (all | mcp | skill)", "all")
+  .action(async (query: string, options: { all?: boolean; type?: string }) => {
+    const validTypes = new Set(["all", "mcp", "skill"]);
+    const type = options.type && validTypes.has(options.type)
+      ? (options.type as "all" | "mcp" | "skill")
+      : "all";
+    await searchCommand(query, { fetchAll: options.all, type });
   });
 
 program
@@ -38,12 +43,25 @@ program
 
 program
   .command("scan [dir]")
-  .description("Suggest tools for this project")
-  .option("-i, --interactive", "prompt to install detected tools interactively")
+  .description("Suggest MCP servers and agent skills for this project")
+  .option("-i, --interactive", "prompt to install detected tools and skills interactively")
   .option("-a, --agent <agent>", "target agent (agy | opencode)", "agy")
-  .action(async (dir: string | undefined, options: { interactive?: boolean; agent?: string }) => {
-    await scanCommand(dir, { interactive: options.interactive, agent: options.agent });
-  });
+  .option("-s, --scope <scope>", "skill install scope (project | global)", "project")
+  .option("--dry-run", "preview changes without writing config or skill files")
+  .action(
+    async (
+      dir: string | undefined,
+      options: { interactive?: boolean; agent?: string; scope?: string; dryRun?: boolean }
+    ) => {
+      const scope = options.scope === "global" ? "global" : "project";
+      await scanCommand(dir, {
+        interactive: options.interactive,
+        agent: options.agent,
+        scope,
+        dryRun: options.dryRun,
+      });
+    }
+  );
 
 program
   .command("list")
@@ -57,12 +75,23 @@ program
 
 program
   .command("install <name>")
-  .description("Install a tool into an agent (asks for confirmation)")
+  .description("Install an MCP server or agent skill into an agent (asks for confirmation)")
   .option("-a, --agent <agent>", "target agent (agy | opencode)", "agy")
-  .option("--dry-run", "preview changes without writing config")
-  .action(async (name: string, options: { agent?: string; dryRun?: boolean }) => {
-    await installCommand(name, { agent: options.agent, dryRun: options.dryRun });
-  });
+  .option("-s, --scope <scope>", "skill install scope (project | global)", "project")
+  .option("--dry-run", "preview changes without writing config or skill files")
+  .action(
+    async (
+      name: string,
+      options: { agent?: string; scope?: string; dryRun?: boolean }
+    ) => {
+      const scope = options.scope === "global" ? "global" : "project";
+      await installCommand(name, {
+        agent: options.agent,
+        scope,
+        dryRun: options.dryRun,
+      });
+    }
+  );
 
 program
   .command("uninstall <name>")

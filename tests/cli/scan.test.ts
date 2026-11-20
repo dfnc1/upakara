@@ -50,8 +50,11 @@ describe("CLI scanCommand", () => {
 
     expect(code).toBe(0);
     const output = stdout.join("\n");
-    expect(output).toContain("Detected 2 project signals");
+    expect(output).toContain("Detected 3 project signals (2 MCP, 1 Skill):");
+    expect(output).toContain("Recommended MCP Servers (2)");
+    expect(output).toContain("Recommended Agent Skills (1)");
     expect(output).toContain("Postgres MCP");
+    expect(output).toContain("Database Architect");
     expect(output).toContain("Docker MCP");
     expect(output).toContain("upakara info <identifier>");
     expect(output).toContain("upakara install <identifier>");
@@ -93,5 +96,38 @@ describe("CLI scanCommand", () => {
     const output = stdout.join("\n");
     expect(output).toContain("Preparing to install io.github.contextflo/postgres-mcp into agy");
     expect(output).toContain("Installation cancelled.");
+  });
+
+  it("allows interactive installation of both MCP servers and Agent Skills", async () => {
+    const stdout: string[] = [];
+    await fs.writeFile(
+      path.join(tempDir, "package.json"),
+      JSON.stringify({ dependencies: { pg: "^8.0.0" } }),
+      "utf-8"
+    );
+
+    const skillsDir = path.join(tempDir, ".agents", "skills");
+    const offeredValues: string[] = [];
+
+    const code = await scanCommand(tempDir, {
+      interactive: true,
+      agent: "opencode",
+      skillsTargetDir: skillsDir,
+      confirmFn: async () => true,
+      selectFn: async (opts) => {
+        offeredValues.push(...opts.options.map((o) => o.value));
+        return ["skill:database-architect"];
+      },
+      stdout: (msg) => stdout.push(msg),
+    });
+
+    expect(code).toBe(0);
+    expect(offeredValues).toContain("io.github.contextflo/postgres-mcp");
+    expect(offeredValues).toContain("skill:database-architect");
+
+    const installedSkill = path.join(skillsDir, "database-architect", "SKILL.md");
+    const content = await fs.readFile(installedSkill, "utf-8");
+    expect(content).toContain("database-architect");
+    expect(stdout.join("\n")).toContain('Successfully installed skill "database-architect" into OpenCode');
   });
 });

@@ -51,29 +51,29 @@ Format dan cara instalasi dibuat modular melalui interface `AgentAdapter`:
 ## 4. Tahapan Pengerjaan (Action Plan)
 
 ### Fase 1: Perbaikan Fondasi & Multi-Agent Abstraction
-- [ ] Buat interface `AgentAdapter` di `src/core/install/types.ts`.
-- [ ] Pindahkan logika `agy.ts` saat ini agar mengimplementasikan `AgentAdapter`.
-- [ ] Tambahkan adapter `opencode.ts`.
-- [ ] Perbaiki bug fondasi yang ditemukan saat audit:
+- [x] Buat interface `AgentAdapter` di `src/core/install/types.ts`.
+- [x] Pindahkan logika `agy.ts` saat ini agar mengimplementasikan `AgentAdapter`.
+- [x] Tambahkan adapter `opencode.ts`.
+- [x] Perbaiki bug fondasi yang ditemukan saat audit:
   - Wire fungsi `isCacheValid()` agar cache TTL berfungsi aktif.
-  - Tambahkan penanganan pagination pada `src/core/sources/registry.ts`.
+  - Tambahkan penanganan pagination pada `src/core/sources/registry.ts` / `search.ts` (`--all`).
 
 ### Fase 2: Integrasi Pencarian & Instalasi Skills (GitHub)
-- [ ] Buat modul sumber `src/core/sources/github.ts`:
+- [x] Buat modul sumber `src/core/sources/github.ts`:
   - Query GitHub Code Search API (`filename:SKILL.md`).
   - Parsing metadata frontmatter YAML dari `SKILL.md` (nama, deskripsi, requirements).
-- [ ] Buat installer skill `src/core/install/skill.ts`:
-  - Mengunduh file `SKILL.md` dan asset pendukung ke folder skill agen.
-- [ ] Update perintah `upk search`:
-  - Menampilkan hasil terpisah atau bertanda: `[mcp]` dan `[skill]`.
+- [x] Buat installer skill `src/core/install/skill.ts`:
+  - Mengunduh file `SKILL.md` dan menulis ke folder skill agen dengan konfirmasi eksplisit, `--dry-run`, dan backup otomatis.
+- [x] Update perintah `upk search`:
+  - Menampilkan hasil terpisah atau bertanda: `[mcp]` dan `[skill]`, plus filter `--type`.
 
 ### Fase 3: Peningkatan `scan` (Deteksi Proyek)
-- [ ] Tambahkan rule deteksi baru pada `src/core/detect/rules.ts`:
-  - Deteksi web framework (Next.js, Vite, Vue, Svelte) -> Rekomendasi MCP / Skill front-end.
-  - Deteksi Python/Go/Rust stack -> Rekomendasi MCP / Skill terkait bahasa.
-- [ ] Pada perintah `scan`, berikan opsi rekomendasi terpadu:
+- [x] Tambahkan rule deteksi baru pada `src/core/detect/rules.ts`:
+  - Deteksi web framework (Next.js, Vite, Vue, Nuxt, Svelte, React, Astro) -> Rekomendasi MCP (`Chrome DevTools MCP`, `Context7 Docs MCP`) & Skill (`Frontend UI`).
+  - Deteksi Python/Go/Rust stack -> Rekomendasi MCP (`Context7 Docs MCP`) & Skill terkait bahasa (`Python Engineer`, `Go Engineer`, `Rust Engineer`).
+- [x] Pada perintah `scan`, berikan opsi rekomendasi terpadu:
   - *Tool yang direkomendasikan: [MCP] Postgres Server & [Skill] Database Architect.*
-- [ ] Mode interaktif memungkinkan install kedua jenis langsung ke agen yang dipilih.
+- [x] Mode interaktif memungkinkan install kedua jenis (`[mcp]` dan `[skill]`) langsung ke agen yang dipilih (`agy` / `opencode`).
 
 ---
 

@@ -34,6 +34,10 @@ describe("core scanner & detection rules", () => {
     expect(pgSignal).toBeDefined();
     expect(pgSignal?.matchedFile).toBe("package.json");
     expect(pgSignal?.identifier).toBe("io.github.contextflo/postgres-mcp");
+
+    const dbSkill = result.signals.find((s) => s.identifier === "skill:database-architect");
+    expect(dbSkill).toBeDefined();
+    expect(dbSkill?.toolType).toBe("skill");
   });
 
   it("detects PostgreSQL from docker-compose.yml", async () => {
@@ -140,5 +144,82 @@ services:
     const result = await scanWorkspace(tempDir);
     const pgMatches = result.signals.filter((s) => s.identifier === "io.github.contextflo/postgres-mcp");
     expect(pgMatches).toHaveLength(1);
+  });
+
+  it("detects Web Framework from package.json (Next.js / Vite / Vue / Svelte)", async () => {
+    await fs.writeFile(
+      path.join(tempDir, "package.json"),
+      JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }),
+      "utf-8"
+    );
+
+    const result = await scanWorkspace(tempDir);
+    expect(
+      result.signals.find((s) => s.identifier === "io.github.ChromeDevTools/chrome-devtools-mcp")
+    ).toBeDefined();
+    expect(
+      result.signals.find((s) => s.identifier === "io.github.upstash/context7")
+    ).toBeDefined();
+    expect(result.signals.find((s) => s.identifier === "skill:frontend-ui")).toBeDefined();
+  });
+
+  it("detects Web Framework from config file when package.json is absent", async () => {
+    await fs.writeFile(path.join(tempDir, "vite.config.ts"), "export default {};\n", "utf-8");
+
+    const result = await scanWorkspace(tempDir);
+    const uiSkill = result.signals.find((s) => s.identifier === "skill:frontend-ui");
+    expect(uiSkill).toBeDefined();
+    expect(uiSkill?.matchedFile).toBe("vite.config.ts");
+  });
+
+  it("detects Python stack from pyproject.toml", async () => {
+    await fs.writeFile(
+      path.join(tempDir, "pyproject.toml"),
+      '[project]\nname = "demo"\n',
+      "utf-8"
+    );
+
+    const result = await scanWorkspace(tempDir);
+    expect(result.signals.find((s) => s.identifier === "skill:python-engineer")).toBeDefined();
+    expect(
+      result.signals.find((s) => s.identifier === "io.github.upstash/context7")
+    ).toBeDefined();
+  });
+
+  it("detects Go stack from go.mod", async () => {
+    await fs.writeFile(path.join(tempDir, "go.mod"), "module example.com/app\n\ngo 1.23\n", "utf-8");
+
+    const result = await scanWorkspace(tempDir);
+    expect(result.signals.find((s) => s.identifier === "skill:go-engineer")).toBeDefined();
+    expect(
+      result.signals.find((s) => s.identifier === "io.github.upstash/context7")
+    ).toBeDefined();
+  });
+
+  it("detects Rust stack from Cargo.toml", async () => {
+    await fs.writeFile(
+      path.join(tempDir, "Cargo.toml"),
+      '[package]\nname = "demo"\nversion = "0.1.0"\n',
+      "utf-8"
+    );
+
+    const result = await scanWorkspace(tempDir);
+    expect(result.signals.find((s) => s.identifier === "skill:rust-engineer")).toBeDefined();
+    expect(
+      result.signals.find((s) => s.identifier === "io.github.upstash/context7")
+    ).toBeDefined();
+  });
+
+  it("deduplicates shared MCP recommendations across polyglot stacks", async () => {
+    await fs.writeFile(path.join(tempDir, "pyproject.toml"), '[project]\nname = "py"\n', "utf-8");
+    await fs.writeFile(path.join(tempDir, "Cargo.toml"), '[package]\nname = "rs"\n', "utf-8");
+
+    const result = await scanWorkspace(tempDir);
+    const context7Matches = result.signals.filter(
+      (s) => s.identifier === "io.github.upstash/context7"
+    );
+    expect(context7Matches).toHaveLength(1);
+    expect(context7Matches[0].matchedFile).toContain("pyproject.toml");
+    expect(context7Matches[0].matchedFile).toContain("Cargo.toml");
   });
 });

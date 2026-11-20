@@ -109,15 +109,26 @@ export const defaultDetectionRules: DetectionRule[] = [
         const pgDeps = ["pg", "postgres", "@prisma/client", "prisma", "typeorm", "knex", "sequelize"];
         const foundDep = pgDeps.find((d) => d in allDeps);
         if (foundDep) {
-          signals.push({
-            ruleId: "detect-postgres",
-            matchedFile: "package.json",
-            reason: `Found "${foundDep}" dependency in package.json`,
-            toolName: "Postgres MCP",
-            toolType: "mcp",
-            identifier: "io.github.contextflo/postgres-mcp",
-            description: "Read-only SQL query & schema inspection.",
-          });
+          signals.push(
+            {
+              ruleId: "detect-postgres",
+              matchedFile: "package.json",
+              reason: `Found "${foundDep}" dependency in package.json`,
+              toolName: "Postgres MCP",
+              toolType: "mcp",
+              identifier: "io.github.contextflo/postgres-mcp",
+              description: "Read-only SQL query & schema inspection.",
+            },
+            {
+              ruleId: "detect-postgres",
+              matchedFile: "package.json",
+              reason: `Found "${foundDep}" dependency in package.json`,
+              toolName: "Database Architect",
+              toolType: "skill",
+              identifier: "skill:database-architect",
+              description: "Database schema design, query optimization, and migration best practices.",
+            }
+          );
           return signals; // Avoid duplicate signals for postgres
         }
       }
@@ -133,15 +144,26 @@ export const defaultDetectionRules: DetectionRule[] = [
         const composePath = path.join(workspaceDir, candidate);
         const content = await readFileSafe(composePath);
         if (content && /image:\s*.*postgres/i.test(content)) {
-          signals.push({
-            ruleId: "detect-postgres",
-            matchedFile: candidate,
-            reason: `Found PostgreSQL service image in ${candidate}`,
-            toolName: "Postgres MCP",
-            toolType: "mcp",
-            identifier: "io.github.contextflo/postgres-mcp",
-            description: "Read-only SQL query & schema inspection.",
-          });
+          signals.push(
+            {
+              ruleId: "detect-postgres",
+              matchedFile: candidate,
+              reason: `Found PostgreSQL service image in ${candidate}`,
+              toolName: "Postgres MCP",
+              toolType: "mcp",
+              identifier: "io.github.contextflo/postgres-mcp",
+              description: "Read-only SQL query & schema inspection.",
+            },
+            {
+              ruleId: "detect-postgres",
+              matchedFile: candidate,
+              reason: `Found PostgreSQL service image in ${candidate}`,
+              toolName: "Database Architect",
+              toolType: "skill",
+              identifier: "skill:database-architect",
+              description: "Database schema design, query optimization, and migration best practices.",
+            }
+          );
           return signals;
         }
       }
@@ -149,15 +171,26 @@ export const defaultDetectionRules: DetectionRule[] = [
       // Check prisma schema
       const prismaPath = path.join(workspaceDir, "prisma", "schema.prisma");
       if (await pathExists(prismaPath)) {
-        signals.push({
-          ruleId: "detect-postgres",
-          matchedFile: "prisma/schema.prisma",
-          reason: "Found Prisma schema file",
-          toolName: "Postgres MCP",
-          toolType: "mcp",
-          identifier: "io.github.contextflo/postgres-mcp",
-          description: "Read-only SQL query & schema inspection.",
-        });
+        signals.push(
+          {
+            ruleId: "detect-postgres",
+            matchedFile: "prisma/schema.prisma",
+            reason: "Found Prisma schema file",
+            toolName: "Postgres MCP",
+            toolType: "mcp",
+            identifier: "io.github.contextflo/postgres-mcp",
+            description: "Read-only SQL query & schema inspection.",
+          },
+          {
+            ruleId: "detect-postgres",
+            matchedFile: "prisma/schema.prisma",
+            reason: "Found Prisma schema file",
+            toolName: "Database Architect",
+            toolType: "skill",
+            identifier: "skill:database-architect",
+            description: "Database schema design, query optimization, and migration best practices.",
+          }
+        );
       }
 
       return signals;
@@ -303,6 +336,194 @@ export const defaultDetectionRules: DetectionRule[] = [
         ];
       }
 
+      return [];
+    },
+  },
+
+  // 6. Web Framework Rule (Next.js, Vite, Vue, Nuxt, Svelte, React, Astro)
+  {
+    id: "detect-web-framework",
+    name: "Web Framework Detection",
+    evaluate: async (workspaceDir: string): Promise<DetectionSignal[]> => {
+      const pkgJsonPath = path.join(workspaceDir, "package.json");
+      const pkg = await readJsonSafe<{
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      }>(pkgJsonPath);
+
+      let matchedFile: string | null = null;
+      let matchedReason: string | null = null;
+
+      if (pkg) {
+        const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+        const frameworkMap: Array<{ dep: string; label: string }> = [
+          { dep: "next", label: "Next.js" },
+          { dep: "nuxt", label: "Nuxt" },
+          { dep: "vite", label: "Vite" },
+          { dep: "vue", label: "Vue" },
+          { dep: "@sveltejs/kit", label: "SvelteKit" },
+          { dep: "svelte", label: "Svelte" },
+          { dep: "astro", label: "Astro" },
+          { dep: "react", label: "React" },
+        ];
+        const found = frameworkMap.find((fw) => fw.dep in allDeps);
+        if (found) {
+          matchedFile = "package.json";
+          matchedReason = `Found ${found.label} ("${found.dep}") in package.json`;
+        }
+      }
+
+      if (!matchedFile) {
+        const configFiles = [
+          "next.config.js",
+          "next.config.mjs",
+          "next.config.ts",
+          "vite.config.ts",
+          "vite.config.js",
+          "vite.config.mjs",
+          "svelte.config.js",
+          "nuxt.config.ts",
+          "nuxt.config.js",
+          "astro.config.mjs",
+          "astro.config.ts",
+        ];
+        for (const file of configFiles) {
+          if (await pathExists(path.join(workspaceDir, file))) {
+            matchedFile = file;
+            matchedReason = `Found web framework config ${file}`;
+            break;
+          }
+        }
+      }
+
+      if (!matchedFile || !matchedReason) {
+        return [];
+      }
+
+      return [
+        {
+          ruleId: "detect-web-framework",
+          matchedFile,
+          reason: matchedReason,
+          toolName: "Chrome DevTools MCP",
+          toolType: "mcp",
+          identifier: "io.github.ChromeDevTools/chrome-devtools-mcp",
+          description: "Browser debugging, DOM inspection, and frontend performance profiling.",
+        },
+        {
+          ruleId: "detect-web-framework",
+          matchedFile,
+          reason: matchedReason,
+          toolName: "Context7 Docs MCP",
+          toolType: "mcp",
+          identifier: "io.github.upstash/context7",
+          description: "Up-to-date framework and library documentation for AI agents.",
+        },
+        {
+          ruleId: "detect-web-framework",
+          matchedFile,
+          reason: matchedReason,
+          toolName: "Frontend UI",
+          toolType: "skill",
+          identifier: "skill:frontend-ui",
+          description: "Web UI component architecture, responsive layout, and accessibility practices.",
+        },
+      ];
+    },
+  },
+
+  // 7. Python Stack Rule
+  {
+    id: "detect-python",
+    name: "Python Stack Detection",
+    evaluate: async (workspaceDir: string): Promise<DetectionSignal[]> => {
+      const pythonFiles = ["pyproject.toml", "requirements.txt", "Pipfile", "setup.py"];
+      for (const file of pythonFiles) {
+        if (await pathExists(path.join(workspaceDir, file))) {
+          return [
+            {
+              ruleId: "detect-python",
+              matchedFile: file,
+              reason: `Found Python project file ${file}`,
+              toolName: "Context7 Docs MCP",
+              toolType: "mcp",
+              identifier: "io.github.upstash/context7",
+              description: "Up-to-date framework and library documentation for AI agents.",
+            },
+            {
+              ruleId: "detect-python",
+              matchedFile: file,
+              reason: `Found Python project file ${file}`,
+              toolName: "Python Engineer",
+              toolType: "skill",
+              identifier: "skill:python-engineer",
+              description: "Pythonic architecture, typing, pytest workflows, and packaging best practices.",
+            },
+          ];
+        }
+      }
+      return [];
+    },
+  },
+
+  // 8. Go Stack Rule
+  {
+    id: "detect-go",
+    name: "Go Stack Detection",
+    evaluate: async (workspaceDir: string): Promise<DetectionSignal[]> => {
+      if (await pathExists(path.join(workspaceDir, "go.mod"))) {
+        return [
+          {
+            ruleId: "detect-go",
+            matchedFile: "go.mod",
+            reason: "Found Go module manifest go.mod",
+            toolName: "Context7 Docs MCP",
+            toolType: "mcp",
+            identifier: "io.github.upstash/context7",
+            description: "Up-to-date framework and library documentation for AI agents.",
+          },
+          {
+            ruleId: "detect-go",
+            matchedFile: "go.mod",
+            reason: "Found Go module manifest go.mod",
+            toolName: "Go Engineer",
+            toolType: "skill",
+            identifier: "skill:go-engineer",
+            description: "Idiomatic Go concurrency, error handling, and go test verification workflows.",
+          },
+        ];
+      }
+      return [];
+    },
+  },
+
+  // 9. Rust Stack Rule
+  {
+    id: "detect-rust",
+    name: "Rust Stack Detection",
+    evaluate: async (workspaceDir: string): Promise<DetectionSignal[]> => {
+      if (await pathExists(path.join(workspaceDir, "Cargo.toml"))) {
+        return [
+          {
+            ruleId: "detect-rust",
+            matchedFile: "Cargo.toml",
+            reason: "Found Rust package manifest Cargo.toml",
+            toolName: "Context7 Docs MCP",
+            toolType: "mcp",
+            identifier: "io.github.upstash/context7",
+            description: "Up-to-date framework and library documentation for AI agents.",
+          },
+          {
+            ruleId: "detect-rust",
+            matchedFile: "Cargo.toml",
+            reason: "Found Rust package manifest Cargo.toml",
+            toolName: "Rust Engineer",
+            toolType: "skill",
+            identifier: "skill:rust-engineer",
+            description: "Ownership-safe Rust architecture, Cargo workspace hygiene, and clippy discipline.",
+          },
+        ];
+      }
       return [];
     },
   },
