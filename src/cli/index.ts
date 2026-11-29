@@ -1,18 +1,20 @@
 #!/usr/bin/env node
 import { Command } from "commander";
+import { doctorCommand } from "./commands/doctor.js";
 import { infoCommand } from "./commands/info.js";
 import { installCommand } from "./commands/install.js";
 import { listCommand } from "./commands/list.js";
 import { newCommand } from "./commands/new.js";
 import { scanCommand } from "./commands/scan.js";
 import { searchCommand } from "./commands/search.js";
+import { serveCommand } from "./commands/serve.js";
 import { uninstallCommand } from "./commands/uninstall.js";
 
 const program = new Command();
 program
   .name("upakara")
   .description("Detect and install the MCP servers and agent skills your project needs.")
-  .version("0.0.1");
+  .version("0.1.0");
 
 program
   .command("search <query>")
@@ -21,15 +23,16 @@ program
   .option("-t, --type <type>", "filter results by type (all | mcp | skill)", "all")
   .action(async (query: string, options: { all?: boolean; type?: string }) => {
     const validTypes = new Set(["all", "mcp", "skill"]);
-    const type = options.type && validTypes.has(options.type)
-      ? (options.type as "all" | "mcp" | "skill")
-      : "all";
+    const type =
+      options.type && validTypes.has(options.type)
+        ? (options.type as "all" | "mcp" | "skill")
+        : "all";
     await searchCommand(query, { fetchAll: options.all, type });
   });
 
 program
   .command("info <name>")
-  .description("Show details for a tool")
+  .description("Show details for an MCP server or agent skill")
   .action(async (name: string) => {
     await infoCommand(name);
   });
@@ -66,12 +69,26 @@ program
 program
   .command("list")
   .alias("ls")
-  .description("List installed MCP tools in agent configuration")
+  .description("List installed MCP servers and agent skills")
   .option("-a, --agent <agent>", "target agent (agy | opencode)", "agy")
+  .option("-t, --type <type>", "filter results by type (all | mcp | skill)", "all")
+  .option("-s, --scope <scope>", "filter skill scope (all | project | global)", "all")
   .option("--json", "output list as raw JSON")
-  .action(async (options: { agent?: string; json?: boolean }) => {
-    await listCommand({ agent: options.agent, json: options.json });
-  });
+  .action(
+    async (options: { agent?: string; type?: string; scope?: string; json?: boolean }) => {
+      const validTypes = new Set(["all", "mcp", "skill"]);
+      const type =
+        options.type && validTypes.has(options.type)
+          ? (options.type as "all" | "mcp" | "skill")
+          : "all";
+      const validScopes = new Set(["all", "project", "global"]);
+      const scope =
+        options.scope && validScopes.has(options.scope)
+          ? (options.scope as "all" | "project" | "global")
+          : "all";
+      await listCommand({ agent: options.agent, type, scope, json: options.json });
+    }
+  );
 
 program
   .command("install <name>")
@@ -96,11 +113,38 @@ program
 program
   .command("uninstall <name>")
   .alias("remove")
-  .description("Remove a tool from agent configuration")
+  .description("Remove an MCP server or agent skill from agent configuration")
   .option("-a, --agent <agent>", "target agent (agy | opencode)", "agy")
-  .option("--dry-run", "preview changes without writing config")
-  .action(async (name: string, options: { agent?: string; dryRun?: boolean }) => {
-    await uninstallCommand(name, { agent: options.agent, dryRun: options.dryRun });
+  .option("-s, --scope <scope>", "skill uninstall scope (project | global)", "project")
+  .option("--dry-run", "preview changes without writing config or removing files")
+  .action(
+    async (
+      name: string,
+      options: { agent?: string; scope?: string; dryRun?: boolean }
+    ) => {
+      const scope = options.scope === "global" ? "global" : "project";
+      await uninstallCommand(name, {
+        agent: options.agent,
+        scope,
+        dryRun: options.dryRun,
+      });
+    }
+  );
+
+program
+  .command("doctor")
+  .description("Diagnose agent config, runtimes, environment variables, skills, and cache")
+  .option("-a, --agent <agent>", "target agent (agy | opencode)", "agy")
+  .option("--json", "output diagnostics as JSON")
+  .action(async (options: { agent?: string; json?: boolean }) => {
+    await doctorCommand({ agent: options.agent, json: options.json });
+  });
+
+program
+  .command("serve")
+  .description("Run Upakara as a read-only stdio MCP server for AI agents")
+  .action(async () => {
+    await serveCommand();
   });
 
 program.parse();
