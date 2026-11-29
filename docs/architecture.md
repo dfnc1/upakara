@@ -44,26 +44,42 @@ Detect       Install        Sources
 src/
 ├── cli/                        # Thin CLI handlers; handles terminal I/O only
 │   ├── commands/
-│   │   ├── search.ts
+│   │   ├── doctor.ts
 │   │   ├── info.ts
 │   │   ├── install.ts
+│   │   ├── list.ts
+│   │   ├── new.ts
 │   │   ├── scan.ts
-│   │   └── new.ts
+│   │   ├── search.ts
+│   │   ├── serve.ts
+│   │   └── uninstall.ts
+│   ├── format.ts
 │   └── index.ts                # Commander program entry point
 ├── core/                       # Pure TypeScript business logic (no CLI prompt coupling)
-│   ├── cache.ts                # Cache reading, writing, and TTL invalidation
+│   ├── cache.ts                # Cache reading, writing, TTL validation, and diffing
+│   ├── doctor.ts               # Diagnostic checks across config, PATH, env, skills, cache
 │   ├── types.ts                # Shared TypeScript interfaces & Zod schemas
 │   ├── sources/
 │   │   ├── registry.ts         # Official MCP Registry client (/v0/servers)
-│   │   └── github.ts           # GitHub repository search / metadata fetcher
+│   │   ├── github.ts           # GitHub SKILL.md search & raw markdown fetcher
+│   │   └── curated-skills.ts   # Verified curated Agent Skills catalog
+│   ├── skills/
+│   │   ├── parser.ts           # SKILL.md YAML frontmatter & description parser
+│   │   └── types.ts
 │   ├── detect/
-│   │   ├── rules.ts            # Signal matching table & file inspection logic
-│   │   └── scanner.ts          # Project scanner runner
+│   │   ├── rules.ts            # Deterministic signal matching table (14 rules)
+│   │   └── scanner.ts          # Project scanner runner with deduplication
 │   └── install/
-│       ├── agy.ts              # Antigravity CLI config generator & writer
-│       ├── backup.ts           # Config backup helper with timestamping
-│       └── diff.ts             # JSON diff calculator for review display
-└── mcp/                        # (Post-MVP) MCP server wrapper exposing core tools
+│       ├── adapter.ts          # AgentAdapter registry (agy, opencode)
+│       ├── agy.ts              # Antigravity CLI config & skill path adapter
+│       ├── opencode.ts         # OpenCode config & skill path adapter
+│       ├── skill.ts            # Skill installer, lister, and uninstaller
+│       ├── security.ts         # Slug traversal guard, risk scanner, 2MB HTTP cap
+│       ├── backup.ts           # Config/skill backup helper with timestamping
+│       ├── diff.ts             # JSON diff calculator for review display
+│       └── types.ts
+└── mcp/                        # Read-only stdio JSON-RPC MCP server wrapper
+    └── server.ts               # Exposes upakara_scan, _search, _info, _doctor
 ```
 
 ---
@@ -103,7 +119,7 @@ src/
 ## 4. Error Handling Strategy
 
 1. **Network Failures**:
-   - Wrap `fetch` calls in timeout controllers (default 5000ms).
+   - Wrap `fetch` calls in timeout controllers (default 10000ms).
    - If HTTP error or network timeout occurs, catch and attempt cache lookup. If cache exists, succeed with warning. If no cache exists, throw human-readable `RegistryConnectionError`.
 2. **Untrusted Data & Schema Parsing**:
    - All external JSON must pass `zod` schema parsing (`safeParse`).
@@ -114,8 +130,8 @@ src/
 
 ---
 
-## 5. Future MCP Server Wrapper Reuse
+## 5. Embedded Read-Only MCP Server (`src/mcp/server.ts`)
 
 Because `src/core/` has zero dependency on Commander or terminal stdout:
-- A future `src/mcp/server.ts` can import `scanProject()`, `searchRegistry()`, `getToolInfo()`, and expose them as standard MCP tools (`upakara_scan`, `upakara_search`, `upakara_info`) to any AI agent.
-- The core logic remains 100% reusable across CLI, IDE plugins, and agent servers.
+- `src/mcp/server.ts` exposes `upakara_scan`, `upakara_search`, `upakara_info`, and `upakara_doctor` over stdio JSON-RPC 2.0 via `upakara serve`.
+- All exposed MCP tools are strictly read-only (no automatic configuration writes or installs).

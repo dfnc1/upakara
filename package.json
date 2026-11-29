@@ -1,6 +1,6 @@
 {
   "name": "upakara",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Detect and install the MCP servers and agent skills your project needs.",
   "type": "module",
   "bin": {
@@ -17,7 +17,8 @@
     "build": "tsup src/cli/index.ts --format esm --out-dir dist --clean",
     "dev": "tsx src/cli/index.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
     "@clack/prompts": "^0.7.0",
@@ -38,7 +39,17 @@
     "agent-skills",
     "cli",
     "ai-agents",
-    "antigravity"
+    "antigravity",
+    "opencode"
   ],
+  "author": "Upakara Contributors",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dfnc1/upakara.git"
+  },
+  "homepage": "https://github.com/dfnc1/upakara#readme",
+  "bugs": {
+    "url": "https://github.com/dfnc1/upakara/issues"
+  },
   "license": "MIT"
 }

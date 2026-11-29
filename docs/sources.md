@@ -167,7 +167,16 @@ Distributed via git repositories, folder subdirectories in repos, or tar/zip arc
 - **Rate Limit**:
   - Authenticated: 30 requests per minute.
   - Unauthenticated: 10 requests per minute (and 60 requests per hour total core limit).
-- **Feasibility for Upakara**: For MVP, searching MCP servers via GitHub is secondary and rate-limited. Upakara relies primarily on the official MCP Registry (`/v0/servers`), with optional GitHub token support if repository metadata is needed.
+- **Raw URL Resolution**: When mapping GitHub Code Search `items`, Upakara converts `item.html_url` (`https://github.com/<owner>/<repo>/blob/<ref>/<path>`) into `https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>` rather than hardcoding `main`.
+
+### Verified Public Skill Catalog (`anthropics/skills` & `upakara/curated`)
+- **Date Checked**: 2026-11-25
+- Verified public `anthropics/skills` repository (`https://api.github.com/repos/anthropics/skills/contents/skills`, HTTP 200) for:
+  - `frontend-design/SKILL.md` (mapped to `frontend-ui`)
+  - `pdf/SKILL.md` (mapped to `document-processing`)
+  - `mcp-builder/SKILL.md` (`mcp-builder`)
+  - `webapp-testing/SKILL.md` (`webapp-testing`)
+- Built-in curated skills (`antislop`, `security-audit`, `codebase-researcher`, `database-architect`, `python-engineer`, `go-engineer`, `rust-engineer`) ship full multi-section `SKILL.md` content in `src/core/sources/curated-skills.ts` (`upakara/curated`) so offline and online installs both write complete instructions.
 
 ---
 

@@ -71,8 +71,10 @@ Antigravity supports two MCP transport types: **Stdio** and **Streamable HTTP**.
 
 | Scope | Directory Path |
 |---|---|
-| **Global / Machine** | `~/.gemini/skills/<skill-name>/` or `~/.gemini/config/skills/<skill-name>/` |
+| **Global / Machine** | `~/.gemini/config/skills/<skill-name>/` |
 | **Workspace / Project** | `.agents/skills/<skill-name>/` (also `.agent/`, `_agents/`, `_agent/`) |
+
+*(Note: For `--agent opencode`, Upakara writes OpenCode-native MCP entries to `~/.config/opencode/opencode.json` under `mcp.servers.<key>` using `type: "local" | "remote"`, array `command`, `environment`, and `{env:VAR}` templates per `https://opencode.ai/config.json`, while preserving other top-level settings; skills are stored in `.opencode/skills/<skill-name>/` or `~/.config/opencode/skills/<skill-name>/`.)*
 
 ### Skill Layout Requirements
 ```text

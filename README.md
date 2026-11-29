@@ -43,7 +43,7 @@ upk --help
 ## Commands
 
 ### 1. `upakara scan [dir]`
-Scans the current workspace (or specified directory) for project signals (PostgreSQL, Docker, GitHub, Redis, Document files, Web Frameworks like Next.js/Vite/Vue/Svelte/React, Python, Go, and Rust):
+Scans the current workspace (or specified directory) for project signals across 14 deterministic rules (PostgreSQL, Docker, GitHub, Redis, Document files, Web Frameworks like Next.js/Vite/Vue/Svelte/Astro, Python, Go, Rust, Playwright, Supabase, MongoDB, SQLite, and Cloudflare) and marks tools that are already installed:
 
 ```bash
 # Inspect recommendations
@@ -70,7 +70,7 @@ Detected 3 project signals (2 MCP, 1 Skill):
     Reason:      Found "pg" dependency in package.json
     Description: Read-only SQL query & schema inspection.
 
-  ● Docker MCP [mcp] (github.com/modelcontextprotocol/servers/tree/main/src/docker)
+  ● Docker MCP [mcp] (io.github.alisaitteke/docker-mcp)
     Matched:     Dockerfile
     Reason:      Found Dockerfile in workspace root
     Description: Container and volume lifecycle inspection.
@@ -96,14 +96,15 @@ upakara search postgres --type mcp --all
 ```
 
 ### 3. `upakara info <name>`
-Inspect full manifest details, runtime arguments, and required variables:
+Inspect full manifest details, runtime arguments, and required variables for MCP servers or Agent Skills:
 
 ```bash
 upakara info io.github.contextflo/postgres-mcp
+upakara info skill:database-architect
 ```
 
 ### 4. `upakara new`
-Discover tools published to the registry since your previous check:
+Discover tools published to the registry since your previous check (sorted by publish date):
 
 ```bash
 upakara new
@@ -126,7 +127,7 @@ upakara install skill:security-audit --agent opencode --scope global
 ```
 
 ### 6. `upakara uninstall <name>` (alias `remove`)
-Safely remove an MCP server from agent configuration:
+Safely remove an MCP server or Agent Skill from agent configuration (creates a backup first):
 
 ```bash
 # Preview removal diff without writing
@@ -134,27 +135,44 @@ upakara uninstall postgres-mcp --dry-run
 
 # Remove with confirmation (creates backup first)
 upakara uninstall postgres-mcp --agent agy
+upakara uninstall skill:database-architect --agent agy --scope project
 ```
 
 ### 7. `upakara list` (alias `ls`)
-Inspect all MCP servers currently configured in your target agent:
+Inspect all MCP servers and Agent Skills currently installed in your target agent:
 
 ```bash
 upakara list --agent agy
-upakara ls --agent opencode
+upakara ls --agent opencode --type skill --scope project
 
 # Machine-readable JSON output
 upakara list --json
+```
+
+### 8. `upakara doctor`
+Diagnose your agent setup: validates agent config JSON (`mcp_config.json` for `agy` or `opencode.json` for `opencode`), checks that `npx`/`uvx`/`docker` exist on `PATH`, flags unfilled `<arg>` placeholders and unset `${VAR}` / `{env:VAR}` environment variables (in `env`, `args`, and remote `headers`), checks installed skill manifests, and checks cache freshness:
+
+```bash
+upakara doctor --agent agy
+upakara doctor --agent opencode --json
+```
+
+### 9. `upakara serve`
+Run Upakara as a **read-only** stdio MCP server (`upakara_scan`, `upakara_search`, `upakara_info`, `upakara_doctor`) so your AI coding agent can query project tool recommendations directly:
+
+```bash
+upakara serve
 ```
 
 ---
 
 ## Safety Model
 
-1. **No Silent Installs**: Upakara will **never** write configuration, install skills, or execute scripts without your explicit interactive confirmation (defaulting to `No`).
-2. **Automatic Backups**: Every modification creates an immutable timestamped backup copy (e.g. `mcp_config.json.20261121_024000.bak` or `SKILL.md.20261121_024000.bak`).
-3. **Secret Hygiene**: Required credentials (like database connection strings or API keys) are configured as environment variable references (`${DATABASE_URL}`), preventing secrets from ever being stored on disk in plain text.
-4. **Offline Resilience**: Network failures automatically fall back to cached manifests in `~/.upakara/cache.json` (with a 24-hour freshness notice).
+1. **No Silent Installs**: Upakara will **never** write configuration, install skills, or execute scripts without your explicit interactive confirmation (defaulting to `No`). `upakara serve` is strictly read-only.
+2. **Automatic Backups**: Every modification or removal creates an immutable timestamped backup copy (e.g. `mcp_config.json.20261121_024000.bak` or `SKILL.md.20261121_024000.bak`).
+3. **Suspicious Pattern & Path Hardening**: Scans MCP manifests and `SKILL.md` contents for risky patterns (`curl | sh`, `eval`, `base64 -d`, `sudo`, `--privileged`, `/tmp/`, hidden Unicode), enforces strict skill slug validation against `../` path traversal, and caps HTTP payloads at 2 MB.
+4. **Secret Hygiene**: Required credentials (like database connection strings or API keys) are configured as environment variable references (`${DATABASE_URL}`), preventing secrets from ever being stored on disk in plain text.
+5. **Offline Resilience**: Network failures automatically fall back to cached manifests in `~/.upakara/cache.json` (with a 24-hour freshness notice).
 
 ---
 
@@ -162,8 +180,8 @@ upakara list --json
 
 | Agent | Flag | MCP Config Path | Project Skills Dir | Global Skills Dir |
 |---|---|---|---|---|
-| **Google Antigravity CLI (`agy`)** | `--agent agy` *(default)* | `~/.gemini/config/mcp_config.json` | `.agents/skills/<name>/` | `~/.gemini/antigravity-cli/skills/<name>/` |
-| **OpenCode** | `--agent opencode` | `~/.config/opencode/mcp_config.json` | `.opencode/skills/<name>/` | `~/.config/opencode/skills/<name>/` |
+| **Google Antigravity CLI (`agy`)** | `--agent agy` *(default)* | `~/.gemini/config/mcp_config.json` (`mcpServers`) | `.agents/skills/<name>/` | `~/.gemini/config/skills/<name>/` |
+| **OpenCode** | `--agent opencode` | `~/.config/opencode/opencode.json` (`mcp.servers`) | `.opencode/skills/<name>/` | `~/.config/opencode/skills/<name>/` |
 
 ---
 

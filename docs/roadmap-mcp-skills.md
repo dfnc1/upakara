@@ -40,11 +40,11 @@ Format dan cara instalasi dibuat modular melalui interface `AgentAdapter`:
 * **MCP Config:** `~/.gemini/config/mcp_config.json` (menambahkan blok ke `mcpServers`).
 * **Skills Location:**
   * Project: `.agents/skills/<skill-name>/`
-  * Global: `~/.gemini/antigravity-cli/skills/<skill-name>/`
+  * Global: `~/.gemini/config/skills/<skill-name>/`
 
 ### B. OpenCode
-* **MCP Config:** Format JSON standard `mcpServers` pada direktori konfigurasi OpenCode (`~/.config/opencode/` atau setara).
-* **Skills Location:** Direktori prompt/rules/skills proyek OpenCode.
+* **MCP Config:** `~/.config/opencode/opencode.json` (format native OpenCode `mcp.servers.<name>` dengan `type: "local" | "remote"`, `command: string[]`, `environment`, dan template `{env:VAR}` sesuai `https://opencode.ai/config.json`).
+* **Skills Location:** `.opencode/skills/<skill-name>/` (project) atau `~/.config/opencode/skills/<skill-name>/` (global).
 
 ---
 
