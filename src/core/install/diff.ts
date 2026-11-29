@@ -1,10 +1,10 @@
 import pc from "picocolors";
-import type { AgyServerConfig } from "./agy.js";
+import type { AgentMcpServerConfig } from "./types.js";
 
 export function formatConfigDiff(
   serverKey: string,
-  newConfig: AgyServerConfig,
-  existingConfig?: AgyServerConfig
+  newConfig: AgentMcpServerConfig,
+  existingConfig?: AgentMcpServerConfig
 ): string {
   const lines: string[] = [];
 
@@ -19,7 +19,9 @@ export function formatConfigDiff(
   return lines.join("\n");
 }
 
-export function formatRemovalDiff(serverKey: string, existingConfig: AgyServerConfig): string {
+export function formatRemovalDiff(
+  serverKey: string,
+  existingConfig: AgentMcpServerConfig
+): string {
   return pc.red(`- "${serverKey}": ${JSON.stringify(existingConfig, null, 2)}`);
 }
-

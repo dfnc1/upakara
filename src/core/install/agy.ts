@@ -2,9 +2,17 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathExists, readJsonSafe } from "../detect/rules.js";
-import type { ArgumentItem, ServerManifest } from "../types.js";
+import type {
+  ArgumentItem,
+  EnvironmentVariable,
+  Package,
+  Remote,
+  RemoteHeaderItem,
+  ServerManifest,
+} from "../types.js";
 import type {
   AgentAdapter,
+  AgentMcpServerConfig,
   McpConfigFile,
   McpServerConfig,
   RemoteConfig,
@@ -17,6 +25,31 @@ export type AgyRemoteConfig = RemoteConfig;
 export type AgyServerConfig = McpServerConfig;
 export type AgyMcpConfigFile = McpConfigFile;
 
+export type EnvTemplateSyntax = "dollar" | "opencode";
+
+const PACKAGE_REGISTRY_PRIORITY = ["npm", "pypi", "oci"] as const;
+const GENERIC_SERVER_SLUGS = new Set(["mcp", "server", "mcp-server", "index", "default"]);
+const REVERSE_DNS_PREFIXES = new Set([
+  "com",
+  "io",
+  "org",
+  "net",
+  "dev",
+  "ai",
+  "app",
+  "co",
+  "github",
+  "gitlab",
+]);
+const OCI_ENV_TEMPLATE_PATTERN = /^([A-Za-z_][A-Za-z0-9_]*)=\{(\w+)\}$/;
+
+export function formatEnvTemplate(
+  varName: string,
+  syntax: EnvTemplateSyntax = "dollar"
+): string {
+  return syntax === "opencode" ? `{env:${varName}}` : `\${${varName}}`;
+}
+
 export function getDefaultAgyConfigPath(): string {
   if (process.env.AGY_MCP_CONFIG_PATH) {
     return process.env.AGY_MCP_CONFIG_PATH;
@@ -24,14 +57,311 @@ export function getDefaultAgyConfigPath(): string {
   return path.join(os.homedir(), ".gemini", "config", "mcp_config.json");
 }
 
-export function generateServerKey(manifest: ServerManifest): string {
-  const base = manifest.name.split("/").pop() || manifest.name;
-  return base.replace(/[^a-zA-Z0-9_-]/g, "-").toLowerCase();
+function sanitizeSlugSegment(raw: string): string {
+  return raw
+    .replace(/[^a-zA-Z0-9_-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .toLowerCase();
 }
 
-function stringifyArg(arg: ArgumentItem): string {
-  if (typeof arg === "string") return arg;
-  return arg.value || `<${arg.valueHint || arg.name || "arg"}>`;
+/**
+ * Generates a collision-resistant server key from a registry manifest name.
+ * Preserves short keys like "postgres-mcp" for specific names, while qualifying
+ * generic suffixes like "com.supabase/mcp" -> "supabase-mcp" and
+ * "com.cloudflare.mcp/mcp" -> "cloudflare-mcp".
+ */
+export function generateServerKey(manifest: ServerManifest): string {
+  const slashIdx = manifest.name.lastIndexOf("/");
+  const rawBase = slashIdx >= 0 ? manifest.name.slice(slashIdx + 1) : manifest.name;
+  const base = sanitizeSlugSegment(rawBase) || sanitizeSlugSegment(manifest.name) || "mcp-server";
+
+  if (slashIdx > 0 && GENERIC_SERVER_SLUGS.has(base)) {
+    const namespace = manifest.name.slice(0, slashIdx);
+    const parts = namespace
+      .split(/[./]+/)
+      .map((part) => sanitizeSlugSegment(part))
+      .filter(Boolean);
+
+    while (parts.length > 1 && REVERSE_DNS_PREFIXES.has(parts[0])) {
+      parts.shift();
+    }
+    while (parts.length > 1 && parts[parts.length - 1] === base) {
+      parts.pop();
+    }
+    if (parts.length > 0 && parts[parts.length - 1] !== base) {
+      return `${parts.join("-")}-${base}`;
+    }
+  }
+
+  return base;
+}
+
+export function selectPreferredPackage(manifest: ServerManifest): Package | undefined {
+  if (!manifest.packages || manifest.packages.length === 0) {
+    return undefined;
+  }
+
+  for (const preferredType of PACKAGE_REGISTRY_PRIORITY) {
+    const match = manifest.packages.find((pkg) => pkg.registryType === preferredType);
+    if (match) {
+      return match;
+    }
+  }
+
+  return manifest.packages[0];
+}
+
+/**
+ * Selects the best remote endpoint, preferring Streamable HTTP over legacy SSE.
+ */
+export function selectPreferredRemote(manifest: ServerManifest): Remote | undefined {
+  if (!manifest.remotes || manifest.remotes.length === 0) {
+    return undefined;
+  }
+
+  return (
+    manifest.remotes.find((remote) => remote.type === "streamable-http") || manifest.remotes[0]
+  );
+}
+
+function normalizePlaceholders(value: string, syntax: EnvTemplateSyntax = "dollar"): string {
+  return value.replace(/\{([a-zA-Z0-9_]+)\}/g, (_, k: string) =>
+    formatEnvTemplate(k.toUpperCase(), syntax)
+  );
+}
+
+function headerNameToEnvVar(headerName: string): string {
+  return (
+    headerName
+      .replace(/[^A-Za-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .toUpperCase() || "HEADER_VALUE"
+  );
+}
+
+/**
+ * Builds an agent-compatible header map for a remote MCP endpoint.
+ */
+export function buildRemoteHeaders(
+  remote: Remote,
+  syntax: EnvTemplateSyntax = "dollar"
+): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (!remote.headers) {
+    return headers;
+  }
+
+  if (Array.isArray(remote.headers)) {
+    for (const item of remote.headers) {
+      if (item.value) {
+        headers[item.name] = normalizePlaceholders(item.value, syntax);
+      } else if (item.isRequired || item.isSecret) {
+        headers[item.name] = formatEnvTemplate(headerNameToEnvVar(item.name), syntax);
+      }
+    }
+    return headers;
+  }
+
+  for (const [k, v] of Object.entries(remote.headers)) {
+    headers[k] = normalizePlaceholders(v, syntax);
+  }
+  return headers;
+}
+
+/**
+ * Extracts normalized auth header metadata for CLI presentation during install.
+ */
+export function extractRemoteAuthHeaders(remote: Remote): RemoteHeaderItem[] {
+  if (!remote.headers) {
+    return [];
+  }
+
+  if (Array.isArray(remote.headers)) {
+    return remote.headers;
+  }
+
+  return Object.entries(remote.headers).map(([name, value]) => ({
+    name,
+    value,
+    isRequired: true,
+    isSecret: /auth|token|key|secret/i.test(name),
+  }));
+}
+
+/**
+ * Extracts all environment variables required or referenced by a package,
+ * including OCI `-e VAR={placeholder}` runtime arguments.
+ */
+export function extractPackageEnvVars(pkg: Package): EnvironmentVariable[] {
+  const envVars: EnvironmentVariable[] = [];
+  const seen = new Set<string>();
+
+  for (const envVar of pkg.environmentVariables || []) {
+    if (!seen.has(envVar.name)) {
+      seen.add(envVar.name);
+      envVars.push(envVar);
+    }
+  }
+
+  if (pkg.registryType === "oci") {
+    for (const item of pkg.runtimeArguments || []) {
+      if (typeof item === "string") continue;
+      if (item.type !== "named" || (item.name !== "-e" && item.name !== "--env")) continue;
+      if (!item.value) continue;
+
+      const match = item.value.match(OCI_ENV_TEMPLATE_PATTERN);
+      if (!match) continue;
+      const [, envName, varKey] = match;
+      if (seen.has(envName)) continue;
+
+      const varMeta = item.variables?.[varKey];
+      seen.add(envName);
+      envVars.push({
+        name: envName,
+        description: varMeta?.description || item.description,
+        isRequired: Boolean(varMeta?.isRequired ?? item.isRequired),
+        isSecret: Boolean(varMeta?.isSecret ?? item.isSecret),
+        format: varMeta?.format,
+      });
+    }
+  }
+
+  return envVars;
+}
+
+export interface FormatArgumentsOptions {
+  syntax?: EnvTemplateSyntax;
+  extractOciEnvTo?: Record<string, string>;
+}
+
+export function formatArgumentItems(
+  items: ArgumentItem[],
+  options: FormatArgumentsOptions = {}
+): string[] {
+  const syntax = options.syntax || "dollar";
+  const result: string[] = [];
+
+  for (const item of items) {
+    if (typeof item === "string") {
+      result.push(item);
+      continue;
+    }
+
+    if (!item.value && !item.isRequired) {
+      continue;
+    }
+
+    if (item.type === "named" && item.name) {
+      if (item.value) {
+        if (options.extractOciEnvTo && (item.name === "-e" || item.name === "--env")) {
+          const ociEnvMatch = item.value.match(OCI_ENV_TEMPLATE_PATTERN);
+          if (ociEnvMatch) {
+            const [, envName] = ociEnvMatch;
+            options.extractOciEnvTo[envName] = formatEnvTemplate(envName, syntax);
+            result.push(item.name, envName);
+            continue;
+          }
+        }
+        result.push(item.name, normalizePlaceholders(item.value, syntax));
+      } else {
+        const placeholderName = item.valueHint || item.name.replace(/^-+/, "") || "value";
+        result.push(item.name, `<${placeholderName}>`);
+      }
+      continue;
+    }
+
+    if (item.value) {
+      result.push(normalizePlaceholders(item.value, syntax));
+    } else {
+      result.push(`<${item.valueHint || item.name || "arg"}>`);
+    }
+  }
+
+  return result;
+}
+
+export type ResolvedServerSpec =
+  | {
+      key: string;
+      transport: "stdio";
+      command: string;
+      args: string[];
+      env: Record<string, string>;
+    }
+  | {
+      key: string;
+      transport: "remote";
+      url: string;
+      headers: Record<string, string>;
+    };
+
+/**
+ * Resolves a ServerManifest into a transport-normalized configuration spec
+ * shared by both agy and OpenCode adapters.
+ */
+export function buildResolvedServerSpec(
+  manifest: ServerManifest,
+  syntax: EnvTemplateSyntax = "dollar"
+): ResolvedServerSpec {
+  const key = generateServerKey(manifest);
+
+  // 1. Try packages (Stdio)
+  const pkg = selectPreferredPackage(manifest);
+  if (pkg) {
+    const isPypi = pkg.registryType === "pypi";
+    const isOci = pkg.registryType === "oci";
+    const env: Record<string, string> = {};
+
+    const runtimeArgs = formatArgumentItems(pkg.runtimeArguments || [], {
+      syntax,
+      extractOciEnvTo: isOci ? env : undefined,
+    });
+    const packageArgs = formatArgumentItems(pkg.packageArguments || [], { syntax });
+
+    let command: string;
+    let args: string[];
+
+    if (isOci) {
+      command = pkg.runtimeHint || "docker";
+      args = ["run", "-i", "--rm", ...runtimeArgs, pkg.identifier, ...packageArgs];
+    } else {
+      command = pkg.runtimeHint || (isPypi ? "uvx" : "npx");
+      args = [];
+      if (!isPypi && command === "npx") {
+        args.push("-y");
+      }
+      args.push(pkg.identifier, ...runtimeArgs, ...packageArgs);
+    }
+
+    if (pkg.environmentVariables && pkg.environmentVariables.length > 0) {
+      for (const envVar of pkg.environmentVariables) {
+        env[envVar.name] = formatEnvTemplate(envVar.name, syntax);
+      }
+    }
+
+    return { key, transport: "stdio", command, args, env };
+  }
+
+  // 2. Try remotes (prefer Streamable HTTP over SSE)
+  const remote = selectPreferredRemote(manifest);
+  if (remote) {
+    return {
+      key,
+      transport: "remote",
+      url: remote.url,
+      headers: buildRemoteHeaders(remote, syntax),
+    };
+  }
+
+  // Fallback Stdio stub
+  return {
+    key,
+    transport: "stdio",
+    command: "npx",
+    args: ["-y", manifest.name],
+    env: {},
+  };
 }
 
 /**
@@ -41,58 +371,39 @@ export function buildAgyServerConfig(manifest: ServerManifest): {
   key: string;
   config: AgyServerConfig;
 } {
-  const key = generateServerKey(manifest);
+  const resolved = buildResolvedServerSpec(manifest, "dollar");
 
-  // 1. Try packages (Stdio)
-  if (manifest.packages && manifest.packages.length > 0) {
-    const pkg = manifest.packages[0];
-    const isPypi = pkg.registryType === "pypi";
-    const command = pkg.runtimeHint || (isPypi ? "uvx" : "npx");
-
-    const args: string[] = [];
-    if (!isPypi && command === "npx") {
-      args.push("-y");
+  if (resolved.transport === "remote") {
+    const config: AgyRemoteConfig = { url: resolved.url };
+    if (Object.keys(resolved.headers).length > 0) {
+      config.headers = resolved.headers;
     }
-    args.push(pkg.identifier);
-
-    const extraArgs = [...(pkg.runtimeArguments || []), ...(pkg.packageArguments || [])];
-    for (const a of extraArgs) {
-      args.push(stringifyArg(a));
-    }
-
-    const env: Record<string, string> = {};
-    if (pkg.environmentVariables && pkg.environmentVariables.length > 0) {
-      for (const envVar of pkg.environmentVariables) {
-        env[envVar.name] = `\${${envVar.name}}`;
-      }
-    }
-
-    const config: AgyStdioConfig = { command, args };
-    if (Object.keys(env).length > 0) {
-      config.env = env;
-    }
-    return { key, config };
+    return { key: resolved.key, config };
   }
 
-  // 2. Try remotes (Streamable HTTP)
-  if (manifest.remotes && manifest.remotes.length > 0) {
-    const remote = manifest.remotes[0];
-    return {
-      key,
-      config: {
-        url: remote.url,
-      },
-    };
-  }
-
-  // Fallback Stdio stub
-  return {
-    key,
-    config: {
-      command: "npx",
-      args: ["-y", manifest.name],
-    },
+  const config: AgyStdioConfig = {
+    command: resolved.command,
+    args: resolved.args,
   };
+  if (Object.keys(resolved.env).length > 0) {
+    config.env = resolved.env;
+  }
+  return { key: resolved.key, config };
+}
+
+export function getAgyServers(config: AgyMcpConfigFile): Record<string, AgyServerConfig> {
+  return config.mcpServers || {};
+}
+
+export function setAgyServerConfig(
+  config: AgyMcpConfigFile,
+  serverKey: string,
+  serverConfig: AgentMcpServerConfig
+): void {
+  if (!config.mcpServers) {
+    config.mcpServers = {};
+  }
+  config.mcpServers[serverKey] = serverConfig as AgyServerConfig;
 }
 
 export function removeAgyServerConfig(
@@ -105,6 +416,32 @@ export function removeAgyServerConfig(
   const existingConfig = config.mcpServers[serverKey];
   delete config.mcpServers[serverKey];
   return { removed: true, existingConfig };
+}
+
+export function validateAgyRawConfig(parsed: unknown): {
+  valid: boolean;
+  reason?: string;
+  servers?: Record<string, AgyServerConfig>;
+} {
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    ("mcpServers" in parsed &&
+      (parsed as { mcpServers?: unknown }).mcpServers !== undefined &&
+      (typeof (parsed as { mcpServers?: unknown }).mcpServers !== "object" ||
+        (parsed as { mcpServers?: unknown }).mcpServers === null ||
+        Array.isArray((parsed as { mcpServers?: unknown }).mcpServers)))
+  ) {
+    return {
+      valid: false,
+      reason: 'expected object with "mcpServers"',
+    };
+  }
+  return {
+    valid: true,
+    servers: (parsed as AgyMcpConfigFile).mcpServers || {},
+  };
 }
 
 export async function loadAgyConfig(customPath?: string): Promise<AgyMcpConfigFile> {
@@ -144,7 +481,10 @@ export function getAgySkillsDir(
   scope: "project" | "global" = "project"
 ): string {
   if (scope === "global") {
-    return path.join(os.homedir(), ".gemini", "antigravity-cli", "skills");
+    if (process.env.AGY_GLOBAL_SKILLS_DIR) {
+      return process.env.AGY_GLOBAL_SKILLS_DIR;
+    }
+    return path.join(os.homedir(), ".gemini", "config", "skills");
   }
   return path.join(workspaceDir, ".agents", "skills");
 }
@@ -155,7 +495,10 @@ export const agyAdapter: AgentAdapter = {
   getDefaultConfigPath: getDefaultAgyConfigPath,
   loadConfig: loadAgyConfig,
   saveConfig: saveAgyConfig,
+  getServers: getAgyServers,
+  setServerConfig: setAgyServerConfig,
   buildServerConfig: buildAgyServerConfig,
   removeServerConfig: removeAgyServerConfig,
+  validateRawConfig: validateAgyRawConfig,
   getSkillsDir: getAgySkillsDir,
 };

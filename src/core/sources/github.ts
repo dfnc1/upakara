@@ -1,3 +1,4 @@
+import { readResponseJsonSafe, readResponseTextSafe } from "../install/security.js";
 import { parseSkillMarkdown } from "../skills/parser.js";
 import type { SkillManifest, SkillSearchResult } from "../skills/types.js";
 import { CURATED_SKILLS } from "./curated-skills.js";
@@ -9,6 +10,27 @@ export interface GithubSearchOptions {
 }
 
 export const GITHUB_API_BASE = "https://api.github.com";
+
+/**
+ * Converts a GitHub blob HTML URL (e.g. https://github.com/org/repo/blob/<sha>/path/SKILL.md)
+ * into its raw.githubusercontent.com equivalent without assuming a `main` branch.
+ */
+export function githubHtmlUrlToRawUrl(
+  htmlUrl: string | undefined,
+  repoFullName: string,
+  itemPath: string
+): string {
+  if (htmlUrl) {
+    const match = htmlUrl.match(
+      /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/
+    );
+    if (match) {
+      const [, owner, repo, ref, filePath] = match;
+      return `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${filePath}`;
+    }
+  }
+  return `https://raw.githubusercontent.com/${repoFullName}/HEAD/${itemPath}`;
+}
 
 interface GithubCodeSearchItem {
   name: string;
@@ -37,7 +59,7 @@ export async function searchSkills(
 ): Promise<SkillSearchResult> {
   const trimmed = query.trim().toLowerCase();
   const token = options.token || process.env.GITHUB_TOKEN;
-  const timeoutMs = options.timeoutMs ?? 5000;
+  const timeoutMs = options.timeoutMs ?? 10000;
   const fetchImpl = options.fetchFn || globalThis.fetch;
 
   // 1. Check curated list matches first
@@ -54,7 +76,7 @@ export async function searchSkills(
 
   const headers: Record<string, string> = {
     Accept: "application/vnd.github.v3+json",
-    "User-Agent": "upakara/0.0.1",
+    "User-Agent": "upakara/0.1.0",
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
@@ -78,15 +100,14 @@ export async function searchSkills(
       };
     }
 
-    const data = (await res.json()) as GithubCodeSearchResponse;
+    const data = (await readResponseJsonSafe(res)) as GithubCodeSearchResponse;
     const githubSkills: SkillManifest[] = (data.items || []).map((item) => {
       const repoFullName = item.repository?.full_name || "unknown/repo";
       const parts = item.path.split("/");
       // E.g., skills/database/SKILL.md -> database
       const folderName = parts.length > 1 ? parts[parts.length - 2] : parts[0].replace(".md", "");
 
-      // Raw URL to fetch SKILL.md directly
-      const rawUrl = `https://raw.githubusercontent.com/${repoFullName}/main/${item.path}`;
+      const rawUrl = githubHtmlUrlToRawUrl(item.html_url, repoFullName, item.path);
 
       return {
         name: folderName,
@@ -127,7 +148,7 @@ export async function fetchSkillManifest(
   options: { timeoutMs?: number; fetchFn?: typeof fetch } = {}
 ): Promise<SkillManifest> {
   const fetchImpl = options.fetchFn || globalThis.fetch;
-  const timeoutMs = options.timeoutMs ?? 5000;
+  const timeoutMs = options.timeoutMs ?? 10000;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -136,7 +157,7 @@ export async function fetchSkillManifest(
     const res = await fetchImpl(sourceUrl, {
       signal: controller.signal,
       headers: {
-        "User-Agent": "upakara/0.0.1",
+        "User-Agent": "upakara/0.1.0",
       },
     });
     clearTimeout(timer);
@@ -145,7 +166,7 @@ export async function fetchSkillManifest(
       throw new Error(`Failed to fetch skill from ${sourceUrl}: HTTP ${res.status}`);
     }
 
-    const markdown = await res.text();
+    const markdown = await readResponseTextSafe(res);
     return parseSkillMarkdown(markdown, { sourceUrl });
   } catch (err) {
     clearTimeout(timer);

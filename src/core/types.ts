@@ -10,6 +10,17 @@ export const EnvironmentVariableSchema = z.object({
 
 export type EnvironmentVariable = z.infer<typeof EnvironmentVariableSchema>;
 
+export const ArgumentVariableSchema = z.object({
+  description: z.string().optional(),
+  format: z.string().optional(),
+  isRequired: z.boolean().optional(),
+  isSecret: z.boolean().optional(),
+  default: z.string().optional(),
+  value: z.string().optional(),
+});
+
+export type ArgumentVariable = z.infer<typeof ArgumentVariableSchema>;
+
 export const ArgumentItemSchema = z.union([
   z.string(),
   z.object({
@@ -20,6 +31,7 @@ export const ArgumentItemSchema = z.union([
     isRequired: z.boolean().optional(),
     isSecret: z.boolean().optional(),
     name: z.string().optional(),
+    variables: z.record(z.string(), ArgumentVariableSchema).optional(),
   }),
 ]);
 
@@ -130,6 +142,7 @@ export const CacheServerEntrySchema = z.object({
   manifest: ServerManifestSchema,
   firstSeenAt: z.string(),
   updatedAt: z.string().optional(),
+  publishedAt: z.string().optional(),
 });
 
 export type CacheServerEntry = z.infer<typeof CacheServerEntrySchema>;

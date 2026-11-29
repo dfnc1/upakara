@@ -1,3 +1,4 @@
+import { PayloadSizeLimitError, readResponseJsonSafe } from "../install/security.js";
 import {
   type RegistryListResponse,
   RegistryListResponseSchema,
@@ -7,7 +8,7 @@ import {
 } from "../types.js";
 
 export const DEFAULT_REGISTRY_BASE_URL = "https://registry.modelcontextprotocol.io";
-export const DEFAULT_TIMEOUT_MS = 5000;
+export const DEFAULT_TIMEOUT_MS = 10000;
 
 export class RegistryError extends Error {
   constructor(message: string) {
@@ -76,7 +77,7 @@ export async function fetchServers(
       signal: controller.signal,
       headers: {
         Accept: "application/json",
-        "User-Agent": "upakara/0.0.1",
+        "User-Agent": "upakara/0.1.0",
       },
     });
 
@@ -89,7 +90,7 @@ export async function fetchServers(
       );
     }
 
-    const rawData = await res.json();
+    const rawData = await readResponseJsonSafe(res);
     const parsed = RegistryListResponseSchema.safeParse(rawData);
 
     if (!parsed.success) {
@@ -103,6 +104,12 @@ export async function fetchServers(
   } catch (err: unknown) {
     if (err instanceof RegistryError) {
       throw err;
+    }
+    if (err instanceof PayloadSizeLimitError) {
+      throw new InvalidRegistryDataError(err.message);
+    }
+    if (err instanceof SyntaxError) {
+      throw new InvalidRegistryDataError(`Registry returned invalid JSON: ${err.message}`);
     }
     if (err instanceof Error && err.name === "AbortError") {
       throw new RegistryConnectionError(`Request to registry timed out after ${timeoutMs}ms`, err);
@@ -140,7 +147,7 @@ export async function fetchServerDetails(
       signal: controller.signal,
       headers: {
         Accept: "application/json",
-        "User-Agent": "upakara/0.0.1",
+        "User-Agent": "upakara/0.1.0",
       },
     });
 
@@ -154,7 +161,7 @@ export async function fetchServerDetails(
       );
     }
 
-    const rawData = await res.json();
+    const rawData = await readResponseJsonSafe(res);
     // Some endpoints wrap the manifest in { "server": { ... } } or return { ...manifest }
     const manifestCandidate =
       typeof rawData === "object" && rawData !== null && "server" in rawData
@@ -173,6 +180,12 @@ export async function fetchServerDetails(
   } catch (err: unknown) {
     if (err instanceof RegistryError) {
       throw err;
+    }
+    if (err instanceof PayloadSizeLimitError) {
+      throw new InvalidRegistryDataError(err.message);
+    }
+    if (err instanceof SyntaxError) {
+      throw new InvalidRegistryDataError(`Server manifest returned invalid JSON: ${err.message}`);
     }
     if (err instanceof Error && err.name === "AbortError") {
       throw new RegistryConnectionError(`Request to registry timed out after ${timeoutMs}ms`, err);
