@@ -219,7 +219,7 @@ export const defaultDetectionRules: DetectionRule[] = [
               reason: `Found ${file} in workspace root`,
               toolName: "Docker MCP",
               toolType: "mcp",
-              identifier: "github.com/modelcontextprotocol/servers/tree/main/src/docker",
+              identifier: "io.github.alisaitteke/docker-mcp",
               description: "Container and volume lifecycle inspection.",
             },
           ];
@@ -243,7 +243,7 @@ export const defaultDetectionRules: DetectionRule[] = [
             reason: "Found .github/ workflows and repository configurations",
             toolName: "GitHub MCP",
             toolType: "mcp",
-            identifier: "github.com/modelcontextprotocol/servers/tree/main/src/github",
+            identifier: "io.github.github/github-mcp-server",
             description: "Repository PR, issue, and branch management.",
           },
         ];
@@ -276,7 +276,7 @@ export const defaultDetectionRules: DetectionRule[] = [
               reason: `Found "${foundDep}" dependency in package.json`,
               toolName: "Redis MCP",
               toolType: "mcp",
-              identifier: "github.com/modelcontextprotocol/servers/tree/main/src/redis",
+              identifier: "io.github.redis/mcp-redis",
               description: "Key-value store exploration and cache inspection.",
             },
           ];
@@ -301,7 +301,7 @@ export const defaultDetectionRules: DetectionRule[] = [
               reason: `Found Redis service image in ${candidate}`,
               toolName: "Redis MCP",
               toolType: "mcp",
-              identifier: "github.com/modelcontextprotocol/servers/tree/main/src/redis",
+              identifier: "io.github.redis/mcp-redis",
               description: "Key-value store exploration and cache inspection.",
             },
           ];
@@ -330,7 +330,7 @@ export const defaultDetectionRules: DetectionRule[] = [
             reason: `Found ${count} document file${count === 1 ? "" : "s"} (${docExtensions.join(", ")})`,
             toolName: "Document Processing",
             toolType: "skill",
-            identifier: "skills/document-processing",
+            identifier: "skill:document-processing",
             description: "Extract text, tables, and convert document formats.",
           },
         ];
@@ -524,6 +524,278 @@ export const defaultDetectionRules: DetectionRule[] = [
           },
         ];
       }
+      return [];
+    },
+  },
+
+  // 10. Playwright E2E Testing Rule
+  {
+    id: "detect-playwright",
+    name: "Playwright E2E Detection",
+    evaluate: async (workspaceDir: string): Promise<DetectionSignal[]> => {
+      let matchedFile: string | null = null;
+      let matchedReason: string | null = null;
+
+      const pkg = await readJsonSafe<{
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      }>(path.join(workspaceDir, "package.json"));
+
+      if (pkg) {
+        const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+        const found = ["@playwright/test", "playwright"].find((d) => d in allDeps);
+        if (found) {
+          matchedFile = "package.json";
+          matchedReason = `Found "${found}" dependency in package.json`;
+        }
+      }
+
+      if (!matchedFile) {
+        for (const cfg of [
+          "playwright.config.ts",
+          "playwright.config.js",
+          "playwright.config.mjs",
+        ]) {
+          if (await pathExists(path.join(workspaceDir, cfg))) {
+            matchedFile = cfg;
+            matchedReason = `Found Playwright config ${cfg}`;
+            break;
+          }
+        }
+      }
+
+      if (!matchedFile || !matchedReason) {
+        return [];
+      }
+
+      return [
+        {
+          ruleId: "detect-playwright",
+          matchedFile,
+          reason: matchedReason,
+          toolName: "Playwright MCP",
+          toolType: "mcp",
+          identifier: "io.github.microsoft/playwright-mcp",
+          description: "Browser automation, accessibility snapshots, and E2E test verification.",
+        },
+        {
+          ruleId: "detect-playwright",
+          matchedFile,
+          reason: matchedReason,
+          toolName: "Webapp Testing",
+          toolType: "skill",
+          identifier: "skill:webapp-testing",
+          description: "End-to-end Playwright verification workflows and resilient locator standards.",
+        },
+      ];
+    },
+  },
+
+  // 11. Supabase Rule
+  {
+    id: "detect-supabase",
+    name: "Supabase Detection",
+    evaluate: async (workspaceDir: string): Promise<DetectionSignal[]> => {
+      let matchedFile: string | null = null;
+      let matchedReason: string | null = null;
+
+      const pkg = await readJsonSafe<{
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      }>(path.join(workspaceDir, "package.json"));
+
+      if (pkg) {
+        const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+        const found = ["@supabase/supabase-js", "@supabase/ssr", "supabase"].find(
+          (d) => d in allDeps
+        );
+        if (found) {
+          matchedFile = "package.json";
+          matchedReason = `Found "${found}" dependency in package.json`;
+        }
+      }
+
+      if (!matchedFile && (await pathExists(path.join(workspaceDir, "supabase", "config.toml")))) {
+        matchedFile = "supabase/config.toml";
+        matchedReason = "Found supabase/config.toml in workspace";
+      }
+
+      if (!matchedFile || !matchedReason) {
+        return [];
+      }
+
+      return [
+        {
+          ruleId: "detect-supabase",
+          matchedFile,
+          reason: matchedReason,
+          toolName: "Supabase MCP",
+          toolType: "mcp",
+          identifier: "com.supabase/mcp",
+          description: "Supabase project management, SQL execution, and schema inspection.",
+        },
+        {
+          ruleId: "detect-supabase",
+          matchedFile,
+          reason: matchedReason,
+          toolName: "Database Architect",
+          toolType: "skill",
+          identifier: "skill:database-architect",
+          description: "Database schema design, query optimization, and migration best practices.",
+        },
+      ];
+    },
+  },
+
+  // 12. MongoDB Rule
+  {
+    id: "detect-mongodb",
+    name: "MongoDB Detection",
+    evaluate: async (workspaceDir: string): Promise<DetectionSignal[]> => {
+      const pkg = await readJsonSafe<{
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      }>(path.join(workspaceDir, "package.json"));
+
+      if (pkg) {
+        const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+        const found = ["mongodb", "mongoose"].find((d) => d in allDeps);
+        if (found) {
+          return [
+            {
+              ruleId: "detect-mongodb",
+              matchedFile: "package.json",
+              reason: `Found "${found}" dependency in package.json`,
+              toolName: "MongoDB MCP",
+              toolType: "mcp",
+              identifier: "io.github.fean-developer/mongodb-readonly-mcp",
+              description: "Read-only MongoDB collection inspection and aggregation queries.",
+            },
+          ];
+        }
+      }
+
+      const composeCandidates = [
+        "docker-compose.yml",
+        "docker-compose.yaml",
+        "compose.yaml",
+        "compose.yml",
+      ];
+      for (const candidate of composeCandidates) {
+        const content = await readFileSafe(path.join(workspaceDir, candidate));
+        if (content && /image:\s*.*mongo/i.test(content)) {
+          return [
+            {
+              ruleId: "detect-mongodb",
+              matchedFile: candidate,
+              reason: `Found MongoDB service image in ${candidate}`,
+              toolName: "MongoDB MCP",
+              toolType: "mcp",
+              identifier: "io.github.fean-developer/mongodb-readonly-mcp",
+              description: "Read-only MongoDB collection inspection and aggregation queries.",
+            },
+          ];
+        }
+      }
+
+      return [];
+    },
+  },
+
+  // 13. SQLite Rule
+  {
+    id: "detect-sqlite",
+    name: "SQLite Detection",
+    evaluate: async (workspaceDir: string): Promise<DetectionSignal[]> => {
+      const pkg = await readJsonSafe<{
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      }>(path.join(workspaceDir, "package.json"));
+
+      if (pkg) {
+        const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+        const found = ["better-sqlite3", "sqlite3", "@libsql/client", "sql.js"].find(
+          (d) => d in allDeps
+        );
+        if (found) {
+          return [
+            {
+              ruleId: "detect-sqlite",
+              matchedFile: "package.json",
+              reason: `Found "${found}" dependency in package.json`,
+              toolName: "SQLite MCP",
+              toolType: "mcp",
+              identifier: "io.github.arifulislamat/database-mcp-sqlite",
+              description: "SQLite schema exploration and read-only SQL query inspection.",
+            },
+          ];
+        }
+      }
+
+      const sqliteFiles = await findFilesWithExtensions(workspaceDir, [".sqlite", ".db"], 2);
+      if (sqliteFiles.length > 0) {
+        const sample = path.basename(sqliteFiles[0]);
+        return [
+          {
+            ruleId: "detect-sqlite",
+            matchedFile: sample,
+            reason: `Found SQLite database file ${sample}`,
+            toolName: "SQLite MCP",
+            toolType: "mcp",
+            identifier: "io.github.arifulislamat/database-mcp-sqlite",
+            description: "SQLite schema exploration and read-only SQL query inspection.",
+          },
+        ];
+      }
+
+      return [];
+    },
+  },
+
+  // 14. Cloudflare Workers / Wrangler Rule
+  {
+    id: "detect-cloudflare",
+    name: "Cloudflare Detection",
+    evaluate: async (workspaceDir: string): Promise<DetectionSignal[]> => {
+      const pkg = await readJsonSafe<{
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      }>(path.join(workspaceDir, "package.json"));
+
+      if (pkg) {
+        const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+        const found = ["wrangler", "@cloudflare/workers-types"].find((d) => d in allDeps);
+        if (found) {
+          return [
+            {
+              ruleId: "detect-cloudflare",
+              matchedFile: "package.json",
+              reason: `Found "${found}" dependency in package.json`,
+              toolName: "Cloudflare MCP",
+              toolType: "mcp",
+              identifier: "com.cloudflare.mcp/mcp",
+              description: "Cloudflare Workers docs, KV/D1/R2 bindings, and observability.",
+            },
+          ];
+        }
+      }
+
+      for (const cfg of ["wrangler.toml", "wrangler.json", "wrangler.jsonc"]) {
+        if (await pathExists(path.join(workspaceDir, cfg))) {
+          return [
+            {
+              ruleId: "detect-cloudflare",
+              matchedFile: cfg,
+              reason: `Found Cloudflare configuration ${cfg}`,
+              toolName: "Cloudflare MCP",
+              toolType: "mcp",
+              identifier: "com.cloudflare.mcp/mcp",
+              description: "Cloudflare Workers docs, KV/D1/R2 bindings, and observability.",
+            },
+          ];
+        }
+      }
+
       return [];
     },
   },

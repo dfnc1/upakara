@@ -89,6 +89,7 @@ services:
     const dockerSignal = result.signals.find((s) => s.toolName === "Docker MCP");
     expect(dockerSignal).toBeDefined();
     expect(dockerSignal?.matchedFile).toBe("Dockerfile");
+    expect(dockerSignal?.identifier).toBe("io.github.alisaitteke/docker-mcp");
   });
 
   it("detects GitHub MCP from .github directory", async () => {
@@ -103,6 +104,7 @@ services:
     const ghSignal = result.signals.find((s) => s.toolName === "GitHub MCP");
     expect(ghSignal).toBeDefined();
     expect(ghSignal?.matchedFile).toBe(".github/");
+    expect(ghSignal?.identifier).toBe("io.github.github/github-mcp-server");
   });
 
   it("detects Redis MCP from package.json and compose", async () => {
@@ -116,6 +118,7 @@ services:
     const redisSignal = result.signals.find((s) => s.toolName === "Redis MCP");
     expect(redisSignal).toBeDefined();
     expect(redisSignal?.matchedFile).toBe("package.json");
+    expect(redisSignal?.identifier).toBe("io.github.redis/mcp-redis");
   });
 
   it("detects Document Processing skill from documents", async () => {
@@ -125,7 +128,7 @@ services:
     const result = await scanWorkspace(tempDir);
     const docSignal = result.signals.find((s) => s.toolType === "skill");
     expect(docSignal).toBeDefined();
-    expect(docSignal?.identifier).toBe("skills/document-processing");
+    expect(docSignal?.identifier).toBe("skill:document-processing");
   });
 
   it("deduplicates signals when multiple files match the same tool", async () => {
@@ -221,5 +224,47 @@ services:
     expect(context7Matches).toHaveLength(1);
     expect(context7Matches[0].matchedFile).toContain("pyproject.toml");
     expect(context7Matches[0].matchedFile).toContain("Cargo.toml");
+  });
+
+  it("detects Playwright MCP and Webapp Testing skill", async () => {
+    await fs.writeFile(path.join(tempDir, "playwright.config.ts"), "export default {};\n", "utf-8");
+
+    const result = await scanWorkspace(tempDir);
+    expect(
+      result.signals.find((s) => s.identifier === "io.github.microsoft/playwright-mcp")
+    ).toBeDefined();
+    expect(result.signals.find((s) => s.identifier === "skill:webapp-testing")).toBeDefined();
+  });
+
+  it("detects Supabase MCP and deduplicates Database Architect with Postgres", async () => {
+    await fs.writeFile(
+      path.join(tempDir, "package.json"),
+      JSON.stringify({ dependencies: { pg: "^8.11.0", "@supabase/supabase-js": "^2.0.0" } }),
+      "utf-8"
+    );
+
+    const result = await scanWorkspace(tempDir);
+    expect(result.signals.find((s) => s.identifier === "com.supabase/mcp")).toBeDefined();
+    expect(
+      result.signals.filter((s) => s.identifier === "skill:database-architect")
+    ).toHaveLength(1);
+  });
+
+  it("detects MongoDB, SQLite, and Cloudflare stacks", async () => {
+    await fs.writeFile(
+      path.join(tempDir, "package.json"),
+      JSON.stringify({ dependencies: { mongoose: "^8.0.0", "better-sqlite3": "^11.0.0" } }),
+      "utf-8"
+    );
+    await fs.writeFile(path.join(tempDir, "wrangler.toml"), 'name = "worker"\n', "utf-8");
+
+    const result = await scanWorkspace(tempDir);
+    expect(
+      result.signals.find((s) => s.identifier === "io.github.fean-developer/mongodb-readonly-mcp")
+    ).toBeDefined();
+    expect(
+      result.signals.find((s) => s.identifier === "io.github.arifulislamat/database-mcp-sqlite")
+    ).toBeDefined();
+    expect(result.signals.find((s) => s.identifier === "com.cloudflare.mcp/mcp")).toBeDefined();
   });
 });
