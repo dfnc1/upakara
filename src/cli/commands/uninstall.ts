@@ -1,13 +1,21 @@
+import path from "node:path";
 import { confirm, isCancel } from "@clack/prompts";
 import pc from "picocolors";
+import { pathExists } from "../../core/detect/rules.js";
 import { getAgentAdapter } from "../../core/install/adapter.js";
+import { generateServerKey } from "../../core/install/agy.js";
 import { createConfigBackup } from "../../core/install/backup.js";
 import { formatRemovalDiff } from "../../core/install/diff.js";
+import { validateSkillSlug } from "../../core/install/security.js";
+import { uninstallSkill } from "../../core/install/skill.js";
 
 export interface UninstallCommandOptions {
   agent?: string;
+  scope?: "project" | "global";
   dryRun?: boolean;
   configPath?: string;
+  workspaceDir?: string;
+  skillsTargetDir?: string;
   confirmFn?: (msg: string) => Promise<boolean>;
   stdout?: (msg: string) => void;
   stderr?: (msg: string) => void;
@@ -38,20 +46,73 @@ export async function uninstallCommand(
     return 1;
   }
 
+  const scope = options.scope || "project";
+  const isSkillExplicit = trimmed.startsWith("skill:") || trimmed.startsWith("skills/");
+  const skillIdentifier = isSkillExplicit
+    ? trimmed.replace(/^(?:skill:|skills\/)/, "")
+    : trimmed;
+
+  const resolvedSkillTargetDir =
+    options.skillsTargetDir ||
+    (options.configPath && !options.workspaceDir
+      ? path.join(path.dirname(options.configPath), "skills")
+      : undefined);
+
+  if (isSkillExplicit) {
+    return await uninstallSkill(skillIdentifier, adapter, {
+      scope,
+      dryRun: options.dryRun,
+      workspaceDir: options.workspaceDir,
+      targetDir: resolvedSkillTargetDir,
+      confirmFn: options.confirmFn,
+      stdout: log,
+      stderr: errLog,
+    });
+  }
+
   const targetConfigPath = options.configPath || adapter.getDefaultConfigPath();
   const currentConfig = await adapter.loadConfig(targetConfigPath);
+  const configuredServers = adapter.getServers(currentConfig);
 
-  // Match direct key or base name (e.g. io.github.owner/tool-name -> tool-name)
+  // Match direct key, generated collision-safe key, or base name
   let serverKey = trimmed;
-  if (!currentConfig.mcpServers?.[serverKey]) {
-    const candidateBase = trimmed.split("/").pop() || trimmed;
-    if (currentConfig.mcpServers?.[candidateBase]) {
-      serverKey = candidateBase;
+  if (!configuredServers[serverKey]) {
+    const generatedKey = generateServerKey({
+      name: trimmed,
+      version: "0.0.0",
+      description: "",
+    });
+    if (configuredServers[generatedKey]) {
+      serverKey = generatedKey;
+    } else {
+      const candidateBase = trimmed.split("/").pop() || trimmed;
+      if (configuredServers[candidateBase]) {
+        serverKey = candidateBase;
+      }
     }
   }
 
-  const existingEntry = currentConfig.mcpServers?.[serverKey];
+  const existingEntry = configuredServers[serverKey];
   if (!existingEntry) {
+    // Fallback: check if an installed skill matches the unprefixed name
+    if (validateSkillSlug(skillIdentifier).valid) {
+      const baseSkillsDir =
+        resolvedSkillTargetDir ||
+        adapter.getSkillsDir(options.workspaceDir || process.cwd(), scope);
+      const skillMdPath = path.join(baseSkillsDir, skillIdentifier, "SKILL.md");
+      if (await pathExists(skillMdPath)) {
+        return await uninstallSkill(skillIdentifier, adapter, {
+          scope,
+          dryRun: options.dryRun,
+          workspaceDir: options.workspaceDir,
+          targetDir: resolvedSkillTargetDir,
+          confirmFn: options.confirmFn,
+          stdout: log,
+          stderr: errLog,
+        });
+      }
+    }
+
     errLog(
       pc.red(
         `Error: Tool "${trimmed}" is not currently configured in ${adapter.displayName} (${targetConfigPath}).`

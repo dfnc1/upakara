@@ -149,4 +149,32 @@ describe("CLI infoCommand", () => {
     expect(output).toContain("io.github.test/cached-tool");
     expect(output).toContain("https://github.com/test/cached-tool");
   });
+
+  it("displays curated agent skill details and handles unknown skill errors", async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+
+    const code = await infoCommand("skill:database-architect", {
+      cachePath: cacheFile,
+      stdout: (msg) => stdout.push(msg),
+      stderr: (msg) => stderr.push(msg),
+    });
+
+    expect(code).toBe(0);
+    const out = stdout.join("\n");
+    expect(out).toContain("database-architect");
+    expect(out).toContain("[skill]");
+    expect(out).toContain("upakara/curated");
+
+    const missingCode = await infoCommand("skill:not-a-real-skill", {
+      cachePath: cacheFile,
+      fetchFn: (async () =>
+        new Response(JSON.stringify({ total_count: 0, items: [] }), { status: 200 })) as unknown as typeof fetch,
+      stdout: (msg) => stdout.push(msg),
+      stderr: (msg) => stderr.push(msg),
+    });
+    expect(missingCode).toBe(1);
+    expect(stderr.join("\n")).toContain('Skill "not-a-real-skill" not found.');
+    process.exitCode = undefined;
+  });
 });

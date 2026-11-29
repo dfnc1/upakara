@@ -84,6 +84,10 @@ export function updateCacheWithServers(
     const manifest = entry.server;
     const id = manifest.name;
     const existing = serverMap.get(id);
+    const officialMeta = entry._meta?.["io.modelcontextprotocol.registry/official"] as
+      | { publishedAt?: string }
+      | undefined;
+    const publishedAt = officialMeta?.publishedAt;
 
     if (!existing) {
       const newEntry: CacheServerEntry = {
@@ -94,6 +98,7 @@ export function updateCacheWithServers(
         manifest,
         firstSeenAt: now,
         updatedAt: now,
+        publishedAt,
       };
       serverMap.set(id, newEntry);
       newlyAdded.push(newEntry);
@@ -105,6 +110,7 @@ export function updateCacheWithServers(
         description: manifest.description,
         manifest,
         updatedAt: now,
+        publishedAt: publishedAt || existing.publishedAt,
       });
     }
   }

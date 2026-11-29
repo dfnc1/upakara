@@ -1,10 +1,12 @@
 import pc from "picocolors";
 import { loadCache, saveCache, updateCacheWithServers } from "../../core/cache.js";
 import { type ClientOptions, fetchServers } from "../../core/sources/registry.js";
+import type { RegistryServerEntry } from "../../core/types.js";
 import { formatServerListItem } from "../format.js";
 
 export interface NewCommandOptions extends ClientOptions {
   cachePath?: string;
+  maxPages?: number;
   stdout?: (msg: string) => void;
   stderr?: (msg: string) => void;
 }
@@ -15,16 +17,28 @@ export async function newCommand(options: NewCommandOptions = {}): Promise<numbe
 
   const existingCache = await loadCache(options.cachePath);
 
-  let response;
+  const allEntries: RegistryServerEntry[] = [];
+  const maxPages = options.maxPages ?? 3;
+
   try {
-    response = await fetchServers(
-      { version: "latest", limit: 50 },
-      {
-        baseUrl: options.baseUrl,
-        timeoutMs: options.timeoutMs,
-        fetchFn: options.fetchFn,
+    let cursor: string | undefined;
+    for (let page = 0; page < maxPages; page++) {
+      const response = await fetchServers(
+        { version: "latest", limit: 100, cursor },
+        {
+          baseUrl: options.baseUrl,
+          timeoutMs: options.timeoutMs,
+          fetchFn: options.fetchFn,
+        }
+      );
+
+      allEntries.push(...response.servers);
+      const nextCursor = response.metadata?.nextCursor;
+      if (!nextCursor || response.servers.length === 0) {
+        break;
       }
-    );
+      cursor = nextCursor;
+    }
   } catch {
     if (!existingCache || existingCache.servers.length === 0) {
       errLog(pc.red("Error: Unable to connect to registry and local cache is empty."));
@@ -43,7 +57,15 @@ export async function newCommand(options: NewCommandOptions = {}): Promise<numbe
   const isInitialSync = !existingCache || existingCache.servers.length === 0;
   const previousSyncDate = existingCache?.lastSyncedAt;
 
-  const { updatedCache, newlyAdded } = updateCacheWithServers(existingCache, response.servers);
+  const { updatedCache, newlyAdded } = updateCacheWithServers(existingCache, allEntries);
+
+  // Sort newest entries by publishedAt (or firstSeenAt) descending
+  const sortedAdditions = [...newlyAdded].sort((a, b) => {
+    const timeA = Date.parse(a.publishedAt || a.firstSeenAt) || 0;
+    const timeB = Date.parse(b.publishedAt || b.firstSeenAt) || 0;
+    return timeB - timeA;
+  });
+
   try {
     await saveCache(updatedCache, options.cachePath);
   } catch {
@@ -57,14 +79,14 @@ export async function newCommand(options: NewCommandOptions = {}): Promise<numbe
     log("");
     log(pc.bold("Recent tools:"));
     log("");
-    for (const server of newlyAdded.slice(0, 10)) {
+    for (const server of sortedAdditions.slice(0, 10)) {
       log(formatServerListItem(server.manifest));
       log("");
     }
     return 0;
   }
 
-  if (newlyAdded.length === 0) {
+  if (sortedAdditions.length === 0) {
     const formattedDate = previousSyncDate
       ? new Date(previousSyncDate).toLocaleString()
       : "previous check";
@@ -74,11 +96,11 @@ export async function newCommand(options: NewCommandOptions = {}): Promise<numbe
 
   log(
     pc.green(
-      `Found ${newlyAdded.length} new tool${newlyAdded.length === 1 ? "" : "s"} since last check:`
+      `Found ${sortedAdditions.length} new tool${sortedAdditions.length === 1 ? "" : "s"} since last check:`
     )
   );
   log("");
-  for (const server of newlyAdded) {
+  for (const server of sortedAdditions) {
     log(formatServerListItem(server.manifest));
     log("");
   }

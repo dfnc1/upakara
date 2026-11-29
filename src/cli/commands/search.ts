@@ -1,5 +1,6 @@
 import pc from "picocolors";
 import { isCacheValid, loadCache, saveCache, updateCacheWithServers } from "../../core/cache.js";
+import { CURATED_SKILLS } from "../../core/sources/curated-skills.js";
 import { searchSkills } from "../../core/sources/github.js";
 import { type ClientOptions, fetchServers } from "../../core/sources/registry.js";
 import type { SkillManifest } from "../../core/skills/types.js";
@@ -99,16 +100,25 @@ export async function searchCommand(
     }
   }
 
-  // 2. Search Skills (if requested)
-  if (!mcpNetworkFailed && (searchType === "all" || searchType === "skill")) {
-    try {
-      const skillResult = await searchSkills(trimmed, {
-        timeoutMs: options.timeoutMs,
-        fetchFn: options.fetchFn,
-      });
-      skills = skillResult.skills;
-    } catch {
-      // Non-fatal skill search error
+  // 2. Search Skills (if requested; use local curated catalog immediately on offline fallback)
+  if (searchType === "all" || searchType === "skill") {
+    if (mcpNetworkFailed && isOfflineFallback) {
+      const lowerQuery = trimmed.toLowerCase();
+      skills = CURATED_SKILLS.filter(
+        (s) =>
+          s.name.toLowerCase().includes(lowerQuery) ||
+          s.description.toLowerCase().includes(lowerQuery)
+      );
+    } else if (!mcpNetworkFailed) {
+      try {
+        const skillResult = await searchSkills(trimmed, {
+          timeoutMs: options.timeoutMs,
+          fetchFn: options.fetchFn,
+        });
+        skills = skillResult.skills;
+      } catch {
+        // Non-fatal skill search error
+      }
     }
   }
 

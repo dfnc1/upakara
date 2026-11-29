@@ -83,10 +83,29 @@ describe("CLI scanCommand", () => {
     );
 
     const configFile = path.join(tempDir, "mcp_config.json");
+    const mockFetch = async () =>
+      new Response(
+        JSON.stringify({
+          server: {
+            name: "io.github.contextflo/postgres-mcp",
+            version: "0.1.4",
+            description: "Read-only Postgres MCP",
+            packages: [
+              {
+                registryType: "npm",
+                identifier: "@contextflo/postgres-mcp",
+                transport: { type: "stdio" },
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
 
     const code = await scanCommand(tempDir, {
       interactive: true,
       configPath: configFile,
+      fetchFn: mockFetch as unknown as typeof fetch,
       confirmFn: async () => false, // Simulate user viewing diff then cancelling
       selectFn: async () => ["io.github.contextflo/postgres-mcp"],
       stdout: (msg) => stdout.push(msg),
@@ -129,5 +148,44 @@ describe("CLI scanCommand", () => {
     const content = await fs.readFile(installedSkill, "utf-8");
     expect(content).toContain("database-architect");
     expect(stdout.join("\n")).toContain('Successfully installed skill "database-architect" into OpenCode');
+  });
+
+  it("marks already-installed MCP servers and skills during scan", async () => {
+    await fs.writeFile(
+      path.join(tempDir, "package.json"),
+      JSON.stringify({ dependencies: { pg: "^8.0.0" } }),
+      "utf-8"
+    );
+
+    const configFile = path.join(tempDir, "mcp_config.json");
+    await fs.writeFile(
+      configFile,
+      JSON.stringify({
+        mcpServers: {
+          "postgres-mcp": { command: "npx", args: ["-y", "@contextflo/postgres-mcp"] },
+        },
+      }),
+      "utf-8"
+    );
+
+    const skillsDir = path.join(tempDir, ".agents", "skills");
+    await fs.mkdir(path.join(skillsDir, "database-architect"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "database-architect", "SKILL.md"),
+      "---\nname: database-architect\ndescription: DB\n---\n\nBody\n",
+      "utf-8"
+    );
+
+    const stdout: string[] = [];
+    const code = await scanCommand(tempDir, {
+      configPath: configFile,
+      skillsTargetDir: skillsDir,
+      stdout: (msg) => stdout.push(msg),
+    });
+
+    expect(code).toBe(0);
+    const out = stdout.join("\n");
+    expect(out).toContain("Postgres MCP");
+    expect(out).toContain("✓ installed");
   });
 });

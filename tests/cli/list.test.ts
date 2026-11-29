@@ -90,7 +90,86 @@ describe("CLI listCommand", () => {
 
     expect(code).toBe(0);
     const parsed = JSON.parse(stdout.join("\n"));
-    expect(parsed["postgres-mcp"]).toBeDefined();
-    expect(parsed["postgres-mcp"].command).toBe("npx");
+    expect(parsed.mcpServers["postgres-mcp"]).toBeDefined();
+    expect(parsed.mcpServers["postgres-mcp"].command).toBe("npx");
+    expect(parsed.skills).toEqual([]);
+  });
+
+  it("lists installed agent skills and supports --type skill --json", async () => {
+    const skillsDir = path.join(tempDir, "skills");
+    await fs.mkdir(path.join(skillsDir, "database-architect"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "database-architect", "SKILL.md"),
+      "---\nname: database-architect\ndescription: DB design\nversion: 1.0.0\n---\n\nBody\n",
+      "utf-8"
+    );
+
+    const stdout: string[] = [];
+    const code = await listCommand({
+      configPath: configFile,
+      projectSkillsDir: skillsDir,
+      stdout: (msg) => stdout.push(msg),
+    });
+
+    expect(code).toBe(0);
+    const output = stdout.join("\n");
+    expect(output).toContain("Installed Agent Skills in agy (1):");
+    expect(output).toContain("database-architect");
+    expect(output).toContain("[skill]");
+
+    const jsonOut: string[] = [];
+    const jsonCode = await listCommand({
+      configPath: configFile,
+      projectSkillsDir: skillsDir,
+      type: "skill",
+      json: true,
+      stdout: (msg) => jsonOut.push(msg),
+    });
+    expect(jsonCode).toBe(0);
+    const skillsJson = JSON.parse(jsonOut.join("\n"));
+    expect(skillsJson).toHaveLength(1);
+    expect(skillsJson[0].name).toBe("database-architect");
+  });
+
+  it("lists OpenCode opencode.json local and remote MCP servers with headers", async () => {
+    const opencodeFile = path.join(tempDir, "opencode.json");
+    await fs.writeFile(
+      opencodeFile,
+      JSON.stringify({
+        $schema: "https://opencode.ai/config.json",
+        mcp: {
+          servers: {
+            "supabase-mcp": {
+              type: "local",
+              command: ["npx", "-y", "@supabase/mcp-server-supabase"],
+              environment: { SUPABASE_ACCESS_TOKEN: "{env:SUPABASE_ACCESS_TOKEN}" },
+            },
+            "cloudflare-mcp": {
+              type: "remote",
+              url: "https://observability.mcp.cloudflare.com/mcp",
+              headers: { Authorization: "{env:AUTHORIZATION}" },
+            },
+          },
+        },
+      }),
+      "utf-8"
+    );
+
+    const stdout: string[] = [];
+    const code = await listCommand({
+      agent: "opencode",
+      configPath: opencodeFile,
+      stdout: (msg) => stdout.push(msg),
+    });
+
+    expect(code).toBe(0);
+    const out = stdout.join("\n");
+    expect(out).toContain("Configured MCP tools in OpenCode (2):");
+    expect(out).toContain("● supabase-mcp");
+    expect(out).toContain("npx -y @supabase/mcp-server-supabase");
+    expect(out).toContain("SUPABASE_ACCESS_TOKEN");
+    expect(out).toContain("● cloudflare-mcp");
+    expect(out).toContain("Headers:");
+    expect(out).toContain("Authorization");
   });
 });

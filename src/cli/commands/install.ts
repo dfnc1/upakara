@@ -2,8 +2,18 @@ import { confirm, isCancel } from "@clack/prompts";
 import pc from "picocolors";
 import { loadCache } from "../../core/cache.js";
 import { getAgentAdapter } from "../../core/install/adapter.js";
+import {
+  extractPackageEnvVars,
+  extractRemoteAuthHeaders,
+  selectPreferredPackage,
+  selectPreferredRemote,
+} from "../../core/install/agy.js";
 import { createConfigBackup } from "../../core/install/backup.js";
 import { formatConfigDiff } from "../../core/install/diff.js";
+import {
+  formatSecurityWarnings,
+  inspectServerManifestRisks,
+} from "../../core/install/security.js";
 import { installSkill } from "../../core/install/skill.js";
 import { CURATED_SKILLS } from "../../core/sources/curated-skills.js";
 import { fetchSkillManifest, searchSkills } from "../../core/sources/github.js";
@@ -81,14 +91,19 @@ export async function installCommand(
 
     if (skillManifest) {
       // Attempt to load full raw markdown if remote source available
-      if (skillManifest.sourceUrl && !skillManifest.rawContent) {
+      if (skillManifest.sourceUrl) {
         try {
-          skillManifest = await fetchSkillManifest(skillManifest.sourceUrl, {
+          const fetched = await fetchSkillManifest(skillManifest.sourceUrl, {
             timeoutMs: options.timeoutMs,
             fetchFn: options.fetchFn,
           });
+          skillManifest = {
+            ...fetched,
+            name: curatedSkill ? curatedSkill.name : fetched.name,
+            repository: fetched.repository || skillManifest.repository,
+          };
         } catch {
-          // Use basic manifest if remote fetch fails
+          // Fall back to curated rawContent or basic manifest if remote fetch fails
         }
       }
 
@@ -140,7 +155,7 @@ export async function installCommand(
   const { key, config } = adapter.buildServerConfig(manifest);
   const targetConfigPath = options.configPath || adapter.getDefaultConfigPath();
   const currentConfig = await adapter.loadConfig(targetConfigPath);
-  const existingEntry = currentConfig.mcpServers?.[key];
+  const existingEntry = adapter.getServers(currentConfig)[key];
 
   log("");
   log(pc.bold(`Preparing to install ${pc.cyan(manifest.name)} into ${adapter.displayName}:`));
@@ -152,8 +167,9 @@ export async function installCommand(
   log(formatConfigDiff(key, config, existingEntry));
   log("");
 
-  // Check required environment variables
-  const envVars = manifest.packages?.[0]?.environmentVariables || [];
+  // Check required environment variables (including OCI runtime argument env templates)
+  const preferredPkg = selectPreferredPackage(manifest);
+  const envVars = preferredPkg ? extractPackageEnvVars(preferredPkg) : [];
   if (envVars.length > 0) {
     log(pc.bold("Environment Variables:"));
     for (const env of envVars) {
@@ -167,6 +183,31 @@ export async function installCommand(
         "  Tip: Ensure required variables are exported in your environment (e.g. export KEY=...)"
       )
     );
+    log("");
+  } else if (!preferredPkg) {
+    const selectedRemote = selectPreferredRemote(manifest);
+    const authHeaders = selectedRemote ? extractRemoteAuthHeaders(selectedRemote) : [];
+    if (authHeaders.length > 0) {
+      log(pc.bold("Remote Auth Headers:"));
+      for (const header of authHeaders) {
+        const req = header.isRequired ? pc.red(" [required]") : "";
+        const secret = header.isSecret ? pc.yellow(" [secret]") : "";
+        const desc = header.description ? ` - ${header.description}` : "";
+        log(`  • ${pc.bold(header.name)}${req}${secret}${desc}`);
+      }
+      log(
+        pc.dim(
+          "  Tip: Ensure any referenced header env variables are exported in your environment."
+        )
+      );
+      log("");
+    }
+  }
+
+  // Inspect manifest and config for high-risk patterns before confirmation
+  const riskFindings = inspectServerManifestRisks(manifest, config);
+  if (riskFindings.length > 0) {
+    log(formatSecurityWarnings(riskFindings));
     log("");
   }
 
@@ -204,10 +245,7 @@ export async function installCommand(
   }
 
   // 6. Atomically update config
-  if (!currentConfig.mcpServers) {
-    currentConfig.mcpServers = {};
-  }
-  currentConfig.mcpServers[key] = config;
+  adapter.setServerConfig(currentConfig, key, config);
   await adapter.saveConfig(currentConfig, targetConfigPath);
 
   log(pc.green(`✓ Successfully installed "${key}" into ${adapter.displayName}!`));

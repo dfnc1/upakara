@@ -236,4 +236,88 @@ describe("CLI newCommand", () => {
       "Unable to connect to registry and local cache is empty"
     );
   });
+
+  it("paginates multiple registry pages and sorts additions by publishedAt descending", async () => {
+    const stdout: string[] = [];
+    const initialCache: CacheData = {
+      version: 1,
+      lastSyncedAt: "2026-11-20T00:00:00.000Z",
+      servers: [
+        {
+          id: "io.github.test/existing",
+          name: "io.github.test/existing",
+          version: "1.0.0",
+          description: "Existing",
+          manifest: {
+            name: "io.github.test/existing",
+            version: "1.0.0",
+            description: "Existing",
+          },
+          firstSeenAt: "2026-11-20T00:00:00.000Z",
+        },
+      ],
+    };
+    await saveCache(initialCache, cacheFile);
+
+    let callCount = 0;
+    const mockFetch = async (url: string) => {
+      callCount++;
+      if (!url.includes("cursor=page2")) {
+        return new Response(
+          JSON.stringify({
+            servers: [
+              {
+                server: {
+                  name: "io.github.test/older-new",
+                  version: "1.0.0",
+                  description: "Older addition",
+                },
+                _meta: {
+                  "io.modelcontextprotocol.registry/official": {
+                    publishedAt: "2026-11-21T00:00:00.000Z",
+                  },
+                },
+              },
+            ],
+            metadata: { nextCursor: "page2" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          servers: [
+            {
+              server: {
+                name: "io.github.test/newest-mcp",
+                version: "1.0.0",
+                description: "Newest addition",
+              },
+              _meta: {
+                "io.modelcontextprotocol.registry/official": {
+                  publishedAt: "2026-11-24T00:00:00.000Z",
+                },
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    };
+
+    const code = await newCommand({
+      cachePath: cacheFile,
+      fetchFn: mockFetch as unknown as typeof fetch,
+      stdout: (msg) => stdout.push(msg),
+    });
+
+    expect(code).toBe(0);
+    expect(callCount).toBe(2);
+    const out = stdout.join("\n");
+    expect(out).toContain("Found 2 new tools since last check:");
+    expect(out.indexOf("io.github.test/newest-mcp")).toBeLessThan(
+      out.indexOf("io.github.test/older-new")
+    );
+  });
 });

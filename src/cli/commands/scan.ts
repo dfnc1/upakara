@@ -2,16 +2,20 @@ import path from "node:path";
 import { isCancel, multiselect } from "@clack/prompts";
 import pc from "picocolors";
 import { getAgentAdapter } from "../../core/install/adapter.js";
+import { generateServerKey } from "../../core/install/agy.js";
+import { listInstalledSkills } from "../../core/install/skill.js";
 import type { DetectionSignal } from "../../core/detect/rules.js";
 import { scanWorkspace } from "../../core/detect/scanner.js";
+import type { ClientOptions } from "../../core/sources/registry.js";
 import { installCommand } from "./install.js";
 
-export interface ScanCommandOptions {
+export interface ScanCommandOptions extends ClientOptions {
   agent?: string;
   scope?: "project" | "global";
   interactive?: boolean;
   dryRun?: boolean;
   configPath?: string;
+  cachePath?: string;
   skillsTargetDir?: string;
   confirmFn?: (msg: string) => Promise<boolean>;
   selectFn?: (options: {
@@ -22,15 +26,37 @@ export interface ScanCommandOptions {
   stderr?: (msg: string) => void;
 }
 
-function printSignal(signal: DetectionSignal, log: (msg: string) => void): void {
+function printSignal(
+  signal: DetectionSignal,
+  log: (msg: string) => void,
+  installed: boolean
+): void {
   const typeBadge =
     signal.toolType === "mcp" ? pc.green("[mcp]") : pc.magenta(`[${signal.toolType}]`);
-  const title = `${pc.bold(pc.cyan(signal.toolName))} ${typeBadge} ${pc.dim(`(${signal.identifier})`)}`;
+  const installedBadge = installed ? ` ${pc.green("✓ installed")}` : "";
+  const title = `${pc.bold(pc.cyan(signal.toolName))} ${typeBadge} ${pc.dim(`(${signal.identifier})`)}${installedBadge}`;
   log(`  ● ${title}`);
   log(`    ${pc.dim("Matched:")}     ${signal.matchedFile}`);
   log(`    ${pc.dim("Reason:")}      ${signal.reason}`);
   log(`    ${pc.dim("Description:")} ${signal.description}`);
   log("");
+}
+
+function isSignalInstalled(
+  signal: DetectionSignal,
+  installedMcpKeys: Set<string>,
+  installedSkillNames: Set<string>
+): boolean {
+  if (signal.toolType === "skill") {
+    const slug = signal.identifier.replace(/^(?:skill:|skills\/)/, "").toLowerCase();
+    return installedSkillNames.has(slug);
+  }
+  const serverKey = generateServerKey({
+    name: signal.identifier,
+    version: "1.0.0",
+    description: "",
+  });
+  return installedMcpKeys.has(serverKey) || installedMcpKeys.has(signal.identifier);
 }
 
 export async function scanCommand(
@@ -70,6 +96,31 @@ export async function scanCommand(
   const mcpSignals = result.signals.filter((s) => s.toolType === "mcp");
   const skillSignals = result.signals.filter((s) => s.toolType === "skill");
 
+  // Detect already-installed MCP servers and skills
+  const installedMcpKeys = new Set<string>();
+  const installedSkillNames = new Set<string>();
+  try {
+    const mcpConfig = await adapter.loadConfig(options.configPath);
+    for (const k of Object.keys(adapter.getServers(mcpConfig))) {
+      installedMcpKeys.add(k.toLowerCase());
+    }
+  } catch {
+    // Ignore config read errors during scan
+  }
+  try {
+    const skills = await listInstalledSkills(adapter, {
+      workspaceDir: result.workspaceDir,
+      scope: options.skillsTargetDir ? "project" : "all",
+      projectSkillsDir: options.skillsTargetDir,
+      globalSkillsDir: options.configPath || options.skillsTargetDir ? "" : undefined,
+    });
+    for (const skill of skills) {
+      installedSkillNames.add(skill.name.toLowerCase());
+    }
+  } catch {
+    // Ignore skill read errors during scan
+  }
+
   log(`Scanning workspace: ${pc.dim(result.workspaceDir)}`);
   log("");
   log(
@@ -83,7 +134,7 @@ export async function scanCommand(
     log(pc.bold(pc.green(`● Recommended MCP Servers (${mcpSignals.length})`)));
     log("");
     for (const signal of mcpSignals) {
-      printSignal(signal, log);
+      printSignal(signal, log, isSignalInstalled(signal, installedMcpKeys, installedSkillNames));
     }
   }
 
@@ -91,7 +142,7 @@ export async function scanCommand(
     log(pc.bold(pc.magenta(`● Recommended Agent Skills (${skillSignals.length})`)));
     log("");
     for (const signal of skillSignals) {
-      printSignal(signal, log);
+      printSignal(signal, log, isSignalInstalled(signal, installedMcpKeys, installedSkillNames));
     }
   }
 
@@ -102,11 +153,14 @@ export async function scanCommand(
     if (options.selectFn) {
       const res = await options.selectFn({
         message: `Select tools and skills to install into ${adapter.displayName}:`,
-        options: orderedSignals.map((s) => ({
-          value: s.identifier,
-          label: `[${s.toolType}] ${s.toolName}`,
-          hint: s.identifier,
-        })),
+        options: orderedSignals.map((s) => {
+          const installed = isSignalInstalled(s, installedMcpKeys, installedSkillNames);
+          return {
+            value: s.identifier,
+            label: `[${s.toolType}] ${s.toolName}${installed ? " [installed]" : ""}`,
+            hint: installed ? `${s.identifier} (already installed)` : s.identifier,
+          };
+        }),
       });
       if (Array.isArray(res)) {
         chosenIdentifiers = res;
@@ -114,10 +168,13 @@ export async function scanCommand(
     } else {
       const answer = await multiselect({
         message: `Select tools and skills to install into ${adapter.displayName} (Space to select, Enter to confirm):`,
-        options: orderedSignals.map((s) => ({
-          value: s.identifier,
-          label: `[${s.toolType}] ${s.toolName} (${s.identifier})`,
-        })),
+        options: orderedSignals.map((s) => {
+          const installed = isSignalInstalled(s, installedMcpKeys, installedSkillNames);
+          return {
+            value: s.identifier,
+            label: `[${s.toolType}] ${s.toolName} (${s.identifier})${installed ? " ✓ installed" : ""}`,
+          };
+        }),
         required: false,
       });
       if (!isCancel(answer) && Array.isArray(answer)) {
@@ -134,6 +191,10 @@ export async function scanCommand(
           workspaceDir: result.workspaceDir,
           skillsTargetDir: options.skillsTargetDir,
           configPath: options.configPath,
+          cachePath: options.cachePath,
+          baseUrl: options.baseUrl,
+          timeoutMs: options.timeoutMs,
+          fetchFn: options.fetchFn,
           dryRun: options.dryRun,
           confirmFn: options.confirmFn,
           stdout: log,

@@ -1,4 +1,5 @@
 import pc from "picocolors";
+import type { SkillManifest } from "../core/skills/types.js";
 import type { ServerManifest } from "../core/types.js";
 
 export function formatServerListItem(manifest: ServerManifest): string {
@@ -81,6 +82,33 @@ export function formatServerDetails(manifest: ServerManifest): string {
         }
       }
     }
+  }
+
+  return lines.join("\n");
+}
+
+export function formatSkillDetails(skill: SkillManifest): string {
+  const lines: string[] = [];
+  const versionText = skill.version ? ` ${pc.dim(`v${skill.version}`)}` : "";
+  lines.push(`${pc.bold(pc.cyan(skill.name))} ${pc.magenta("[skill]")}${versionText}`);
+  lines.push("");
+  lines.push(pc.white(skill.description || "No description provided."));
+  lines.push("");
+
+  lines.push(pc.bold("Metadata:"));
+  if (skill.author) {
+    lines.push(`  ${pc.dim("Author:")}     @${skill.author}`);
+  }
+  if (skill.repository) {
+    lines.push(`  ${pc.dim("Repository:")} ${skill.repository}`);
+  }
+  if (skill.sourceUrl) {
+    lines.push(`  ${pc.dim("Source URL:")} ${skill.sourceUrl}`);
+  }
+
+  if (skill.rawContent) {
+    const lineCount = skill.rawContent.split(/\r?\n/).length;
+    lines.push(`  ${pc.dim("Content:")}    SKILL.md (${lineCount} lines)`);
   }
 
   return lines.join("\n");

@@ -129,6 +129,7 @@ describe("CLI searchCommand", () => {
     const output = stdout.join("\n");
     expect(output).toContain("[offline] Showing results from local cache");
     expect(output).toContain("io.github.test/cached-postgres");
+    expect(output).toContain("database-architect");
   });
 
   it("fails with exit code 1 when offline and local cache is empty", async () => {
