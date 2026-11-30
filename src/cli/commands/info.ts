@@ -52,7 +52,7 @@ async function resolveSkillInfo(
       });
       return {
         ...fetched,
-        name: curated ? curated.name : fetched.name,
+        name: curated ? curated.name : skillIdentifier,
         repository: fetched.repository || skill.repository,
       };
     } catch {

@@ -4,8 +4,10 @@ import { CURATED_SKILLS } from "../../core/sources/curated-skills.js";
 import { searchSkills } from "../../core/sources/github.js";
 import { type ClientOptions, fetchServers } from "../../core/sources/registry.js";
 import type { SkillManifest } from "../../core/skills/types.js";
-import type { ServerManifest } from "../../core/types.js";
+import type { RegistryServerEntry, ServerManifest } from "../../core/types.js";
 import { formatServerListItem } from "../format.js";
+
+const MAX_SEARCH_PAGES = 20;
 
 export interface SearchCommandOptions extends ClientOptions {
   cachePath?: string;
@@ -41,6 +43,9 @@ export async function searchCommand(
     try {
       let cursor: string | undefined = undefined;
       let keepFetching = true;
+      let pagesFetched = 0;
+      const seenCursors = new Set<string>();
+      const allEntries: RegistryServerEntry[] = [];
 
       while (keepFetching) {
         const response = await fetchServers(
@@ -52,26 +57,36 @@ export async function searchCommand(
           }
         );
 
+        pagesFetched++;
+        allEntries.push(...response.servers);
         const pageManifests = response.servers.map((s) => s.server);
         manifests.push(...pageManifests);
 
-        // Best-effort cache synchronization
-        try {
-          const existingCache = await loadCache(options.cachePath);
-          const { updatedCache } = updateCacheWithServers(existingCache, response.servers);
-          await saveCache(updatedCache, options.cachePath);
-        } catch {
-          // Non-fatal cache write failure
-        }
-
         const nextCursor = response.metadata?.nextCursor;
-        if (options.fetchAll && nextCursor) {
+        if (
+          options.fetchAll &&
+          nextCursor &&
+          !seenCursors.has(nextCursor) &&
+          pagesFetched < MAX_SEARCH_PAGES
+        ) {
+          seenCursors.add(nextCursor);
           cursor = nextCursor;
         } else {
-          if (nextCursor) {
+          if (nextCursor && !seenCursors.has(nextCursor)) {
             hasMorePages = true;
           }
           keepFetching = false;
+        }
+      }
+
+      // Best-effort cache synchronization once per search
+      if (allEntries.length > 0) {
+        try {
+          const existingCache = await loadCache(options.cachePath);
+          const { updatedCache } = updateCacheWithServers(existingCache, allEntries);
+          await saveCache(updatedCache, options.cachePath);
+        } catch {
+          // Non-fatal cache write failure
         }
       }
     } catch {

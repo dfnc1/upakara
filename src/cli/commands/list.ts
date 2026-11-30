@@ -2,6 +2,7 @@ import path from "node:path";
 import pc from "picocolors";
 import { pathExists } from "../../core/detect/rules.js";
 import { getAgentAdapter } from "../../core/install/adapter.js";
+import { redactMcpConfigForDisplay } from "../../core/install/security.js";
 import { listInstalledSkills } from "../../core/install/skill.js";
 import {
   type AgentMcpServerConfig,
@@ -108,12 +109,16 @@ export async function listCommand(options: ListCommandOptions = {}): Promise<num
     : [];
 
   if (options.json) {
+    const redactedServers: Record<string, AgentMcpServerConfig> = {};
+    for (const [k, v] of Object.entries(mergedServers)) {
+      redactedServers[k] = redactMcpConfigForDisplay(v);
+    }
     if (listType === "mcp") {
-      log(JSON.stringify(mergedServers, null, 2));
+      log(JSON.stringify(redactedServers, null, 2));
     } else if (listType === "skill") {
       log(JSON.stringify(skills, null, 2));
     } else {
-      log(JSON.stringify({ mcpServers: mergedServers, skills }, null, 2));
+      log(JSON.stringify({ mcpServers: redactedServers, skills }, null, 2));
     }
     return 0;
   }
@@ -141,7 +146,8 @@ export async function listCommand(options: ListCommandOptions = {}): Promise<num
       log("");
 
       for (const item of scopedServers) {
-        const normalized = normalizeMcpEntry(item.entry);
+        const safeEntry = redactMcpConfigForDisplay(item.entry);
+        const normalized = normalizeMcpEntry(safeEntry);
         const header = pc.bold(pc.cyan(`● ${item.key}`));
         const scopeBadge = item.scope ? ` ${pc.dim(`[${item.scope}]`)}` : "";
 

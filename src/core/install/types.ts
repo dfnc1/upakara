@@ -142,8 +142,12 @@ export interface AgentAdapter {
   readonly displayName: string;
   getDefaultConfigPath(): string;
   getConfigPath(scope?: InstallScope, workspaceDir?: string): string;
-  loadConfig(customPath?: string): Promise<McpConfigFile>;
-  saveConfig(config: McpConfigFile, customPath?: string): Promise<string>;
+  loadConfig(customPath?: string, options?: { boundaryDir?: string }): Promise<McpConfigFile>;
+  saveConfig(
+    config: McpConfigFile,
+    customPath?: string,
+    options?: { boundaryDir?: string }
+  ): Promise<string>;
   getServers(config: McpConfigFile): Record<string, AgentMcpServerConfig>;
   setServerConfig(
     config: McpConfigFile,

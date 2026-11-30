@@ -27,6 +27,10 @@
   - Added verified `claude` (Claude Code: `.mcp.json` / `~/.claude.json`, `.claude/skills/`, explicit `type: "stdio"|"http"|"sse"`, `${VAR}`) and `cursor` (Cursor: `.cursor/mcp.json` / `~/.cursor/mcp.json`, `.cursor/skills/`, `${env:VAR}`) adapters alongside `agy` and `opencode`.
   - Enabled `--scope project | global` for MCP installations across all 4 agents, automatically generating a native Antigravity plugin scaffold (`.agents/plugins/upakara/plugin.json` + `mcp_config.json`) when using `--agent agy --scope project`.
   - Added `src/core/audit.ts`, `upakara audit [target]`, and read-only `upakara_audit` MCP tool covering plaintext secret detection, unpinned runtime versions, over-privileged flags, recursive skill directory inspection (`SKILL.md` + `scripts/` + `references/`), read-only hooks auditing (`hooks.json` / Claude `settings.json`), and optional Layer 2 npm supply-chain metadata checks.
+- v0.1.0 Pre-Release Security Hardening (2026-11-30):
+  - Fixed symlink traversal across project-scoped config/skill installs, uninstalls, and backups (`src/core/install/fs-safe.ts`, `backup.ts`, `skill.ts`) using `lstat`/`realpath` boundary verification, exclusive random atomic writes (`flag: "wx"`, `0o600`), and `0o600` backup files.
+  - Closed `auditSkillDirectory` evasion vectors (root `SKILL.md` prioritized first, dotfiles scanned, symlinks detected/bounded, file/depth/size limits emit explicit `skill-unscanned-content` findings).
+  - Fixed live npm supply-chain lookup to query single-version manifests (`/<pkg>/<version|latest>`, `Accept: application/json`) with `hasInstallScript` fallback, eliminated ReDoS patterns in HTML comment/Markdown/compose matching, added secret redaction across `list`/`doctor`/`diff`/`format`, expanded secret/env-override/pin/hook checks, enforced strict `ConfigParseError` on malformed existing configs (no silent wipe), pinned remote GitHub skill slugs, scoped `upakara serve` filesystem paths & bounded stdio frames (256 KB), enforced HTTPS & cursor-loop guards, fixed IPv6 `[::1]` loopback handling, and upgraded `vitest` to v4 (`npm audit`: 0 vulnerabilities).
 
 
 

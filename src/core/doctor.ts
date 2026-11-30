@@ -4,7 +4,11 @@ import path from "node:path";
 import { getCacheFilePath, isCacheValid, loadCache } from "./cache.js";
 import { pathExists, readFileSafe } from "./detect/rules.js";
 import { getAgentAdapter } from "./install/adapter.js";
-import { validateSkillSlug } from "./install/security.js";
+import {
+  isLocalHostname,
+  redactUrlSecrets,
+  validateSkillSlug,
+} from "./install/security.js";
 import {
   type AgentAdapter,
   type AgentMcpServerConfig,
@@ -51,10 +55,6 @@ export interface DoctorOptions {
 }
 
 const PLACEHOLDER_ARG_PATTERN = /^<[^>]+>$/;
-
-function isLocalHost(hostname: string): boolean {
-  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
-}
 
 /**
  * Checks whether a command executable exists on PATH (or at a direct file path).
@@ -111,7 +111,16 @@ async function checkSkillsDirectory(
   }
 
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
+    let isDir = entry.isDirectory();
+    if (!isDir && entry.isSymbolicLink()) {
+      try {
+        const targetStat = await fs.stat(path.join(baseDir, entry.name));
+        isDir = targetStat.isDirectory();
+      } catch {
+        continue;
+      }
+    }
+    if (!isDir) continue;
 
     const skillDir = path.join(baseDir, entry.name);
     const slugCheck = validateSkillSlug(entry.name);
@@ -279,16 +288,20 @@ async function checkMcpConfigFile(
     };
 
     if (normalized.transport === "remote" && normalized.url) {
+      const safeUrl = redactUrlSecrets(normalized.url);
       try {
         const parsedUrl = new URL(normalized.url);
-        if (parsedUrl.protocol === "http:" && !isLocalHost(parsedUrl.hostname)) {
+        if (
+          (parsedUrl.protocol === "http:" || parsedUrl.protocol === "ws:") &&
+          !isLocalHostname(parsedUrl.hostname)
+        ) {
           checks.push({
             id: `${idPrefix}mcp-http-${serverKey}`,
             category: "mcp",
             status: "warn",
             target: serverKey,
-            message: `Remote MCP "${serverKey}" uses unencrypted HTTP (${normalized.url}).`,
-            hint: "Prefer https:// endpoints when communicating over public networks.",
+            message: `Remote MCP "${serverKey}" uses unencrypted ${parsedUrl.protocol.replace(":", "").toUpperCase()} (${safeUrl}).`,
+            hint: "Prefer https:// or wss:// endpoints when communicating over public networks.",
           });
         } else {
           checks.push({
@@ -296,7 +309,7 @@ async function checkMcpConfigFile(
             category: "mcp",
             status: "ok",
             target: serverKey,
-            message: `Remote MCP "${serverKey}" URL is valid (${normalized.url}).`,
+            message: `Remote MCP "${serverKey}" URL is valid (${safeUrl}).`,
           });
         }
       } catch {
@@ -305,7 +318,7 @@ async function checkMcpConfigFile(
           category: "mcp",
           status: "error",
           target: serverKey,
-          message: `Remote MCP "${serverKey}" has invalid URL: "${normalized.url}".`,
+          message: `Remote MCP "${serverKey}" has invalid URL: "${safeUrl}".`,
         });
       }
 

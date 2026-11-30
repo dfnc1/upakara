@@ -11,9 +11,11 @@ import {
 } from "../../core/install/agy.js";
 import { createConfigBackup } from "../../core/install/backup.js";
 import { formatConfigDiff } from "../../core/install/diff.js";
+import { ConfigParseError } from "../../core/install/fs-safe.js";
 import {
   formatSecurityWarnings,
   inspectServerManifestRisks,
+  SkillSecurityError,
 } from "../../core/install/security.js";
 import { installSkill } from "../../core/install/skill.js";
 import { CURATED_SKILLS } from "../../core/sources/curated-skills.js";
@@ -98,13 +100,24 @@ export async function installCommand(
             timeoutMs: options.timeoutMs,
             fetchFn: options.fetchFn,
           });
+          // Pin target slug to requested identifier so upstream frontmatter cannot spoof another skill directory
           skillManifest = {
             ...fetched,
-            name: curatedSkill ? curatedSkill.name : fetched.name,
+            name: curatedSkill ? curatedSkill.name : skillIdentifier,
             repository: fetched.repository || skillManifest.repository,
           };
-        } catch {
-          // Fall back to curated rawContent or basic manifest if remote fetch fails
+        } catch (err: unknown) {
+          if (!curatedSkill) {
+            const msg = err instanceof Error ? err.message : String(err);
+            errLog(
+              pc.red(
+                `Error: Failed to download SKILL.md for "${skillIdentifier}": ${msg}`
+              )
+            );
+            process.exitCode = 1;
+            return 1;
+          }
+          // Curated skills ship complete offline rawContent fallback
         }
       }
 
@@ -157,7 +170,19 @@ export async function installCommand(
   const mcpScope = options.scope || "global";
   const workspaceDir = options.workspaceDir || process.cwd();
   const targetConfigPath = options.configPath || adapter.getConfigPath(mcpScope, workspaceDir);
-  const currentConfig = await adapter.loadConfig(targetConfigPath);
+  const boundaryDir = mcpScope === "project" && !options.configPath ? workspaceDir : undefined;
+
+  let currentConfig;
+  try {
+    currentConfig = await adapter.loadConfig(targetConfigPath, { boundaryDir });
+  } catch (err: unknown) {
+    if (err instanceof ConfigParseError || err instanceof SkillSecurityError) {
+      errLog(pc.red(`Error: ${err.message}`));
+      process.exitCode = 1;
+      return 1;
+    }
+    throw err;
+  }
   const existingEntry = adapter.getServers(currentConfig)[key];
 
   log("");
@@ -245,15 +270,23 @@ export async function installCommand(
     return 0;
   }
 
-  // 5. Create backup
-  const backup = await createConfigBackup(targetConfigPath);
-  if (backup) {
-    log(pc.dim(`Created backup: ${backup.backupPath}`));
-  }
+  // 5 & 6. Create backup and atomically update config (with symlink boundary guard)
+  try {
+    const backup = await createConfigBackup(targetConfigPath, { boundaryDir });
+    if (backup) {
+      log(pc.dim(`Created backup: ${backup.backupPath}`));
+    }
 
-  // 6. Atomically update config
-  adapter.setServerConfig(currentConfig, key, config);
-  await adapter.saveConfig(currentConfig, targetConfigPath);
+    adapter.setServerConfig(currentConfig, key, config);
+    await adapter.saveConfig(currentConfig, targetConfigPath, { boundaryDir });
+  } catch (err: unknown) {
+    if (err instanceof SkillSecurityError || err instanceof ConfigParseError) {
+      errLog(pc.red(`Security Error: ${err.message}`));
+      process.exitCode = 1;
+      return 1;
+    }
+    throw err;
+  }
 
   log(pc.green(`✓ Successfully installed "${key}" into ${adapter.displayName}!`));
   log(`Restart ${adapter.displayName} or start a new session to load the updated tools.`);

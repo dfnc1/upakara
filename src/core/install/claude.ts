@@ -1,7 +1,5 @@
-import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathExists, readJsonSafe } from "../detect/rules.js";
 import type { ServerManifest } from "../types.js";
 import {
   buildResolvedServerSpec,
@@ -10,6 +8,7 @@ import {
   setAgyServerConfig,
   validateAgyRawConfig,
 } from "./agy.js";
+import { readExistingJsonConfig, writeFileAtomicSafe } from "./fs-safe.js";
 import type {
   AgentAdapter,
   InstallScope,
@@ -72,14 +71,13 @@ export function buildClaudeServerConfig(manifest: ServerManifest): {
   return { key: resolved.key, config };
 }
 
-export async function loadClaudeConfig(customPath?: string): Promise<McpConfigFile> {
+export async function loadClaudeConfig(
+  customPath?: string,
+  options?: { boundaryDir?: string }
+): Promise<McpConfigFile> {
   const targetPath = customPath || getDefaultClaudeConfigPath();
-  const exists = await pathExists(targetPath);
-  if (!exists) {
-    return { mcpServers: {} };
-  }
-  const loaded = await readJsonSafe<McpConfigFile>(targetPath);
-  if (!loaded || typeof loaded !== "object" || Array.isArray(loaded)) {
+  const loaded = await readExistingJsonConfig<McpConfigFile>(targetPath, options);
+  if (!loaded) {
     return { mcpServers: {} };
   }
   if (!loaded.mcpServers) {
@@ -90,17 +88,16 @@ export async function loadClaudeConfig(customPath?: string): Promise<McpConfigFi
 
 export async function saveClaudeConfig(
   config: McpConfigFile,
-  customPath?: string
+  customPath?: string,
+  options?: { boundaryDir?: string }
 ): Promise<string> {
   const targetPath = customPath || getDefaultClaudeConfigPath();
-  const dir = path.dirname(targetPath);
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-
-  const tempPath = `${targetPath}.tmp.${Date.now()}`;
   const serialized = JSON.stringify(config, null, 2) + "\n";
-  await fs.writeFile(tempPath, serialized, { encoding: "utf-8", mode: 0o600 });
-  await fs.rename(tempPath, targetPath);
-
+  await writeFileAtomicSafe(targetPath, serialized, {
+    mode: 0o600,
+    dirMode: 0o700,
+    boundaryDir: options?.boundaryDir,
+  });
   return targetPath;
 }
 

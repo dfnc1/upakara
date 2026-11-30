@@ -1,7 +1,12 @@
 import { z } from "zod";
 
+const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 export const EnvironmentVariableSchema = z.object({
-  name: z.string(),
+  name: z
+    .string()
+    .regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/, "Invalid environment variable name")
+    .refine((n) => !FORBIDDEN_OBJECT_KEYS.has(n), "Reserved key name"),
   description: z.string().optional(),
   isRequired: z.boolean().optional().default(false),
   isSecret: z.boolean().optional().default(false),
@@ -60,7 +65,10 @@ export const PackageSchema = z.object({
 export type Package = z.infer<typeof PackageSchema>;
 
 export const RemoteHeaderItemSchema = z.object({
-  name: z.string(),
+  name: z
+    .string()
+    .regex(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,128}$/, "Invalid HTTP header name")
+    .refine((n) => !FORBIDDEN_OBJECT_KEYS.has(n), "Reserved key name"),
   description: z.string().optional(),
   isRequired: z.boolean().optional(),
   isSecret: z.boolean().optional(),

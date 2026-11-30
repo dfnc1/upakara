@@ -1,4 +1,5 @@
-import readline from "node:readline";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { z } from "zod";
 import { runAudit } from "../core/audit.js";
 import { loadCache } from "../core/cache.js";
@@ -21,6 +22,8 @@ import type { ServerManifest } from "../core/types.js";
 
 export const MCP_PROTOCOL_VERSION = "2024-11-05";
 export const UPAKARA_VERSION = "0.1.0";
+export const MAX_MCP_LINE_BYTES = 256 * 1024; // 256 KB max JSON-RPC frame
+export const MAX_PENDING_MCP_FRAMES = 64;
 
 export type JsonRpcId = string | number | null;
 
@@ -157,7 +160,7 @@ const TOOL_DEFINITIONS: ToolDefinition[] = [
         target: {
           type: "string",
           description:
-            "Optional local path, skill identifier (skill:<name>), or MCP server name to audit directly.",
+            "Optional local path (within workspace), skill identifier (skill:<name>), or MCP server name to audit directly.",
         },
         offline: {
           type: "boolean",
@@ -173,37 +176,49 @@ const TOOL_DEFINITIONS: ToolDefinition[] = [
   },
 ];
 
-const ScanArgsSchema = z.object({
-  workspaceDir: z.string().optional(),
-});
+const ScanArgsSchema = z
+  .object({
+    workspaceDir: z.string().max(512).optional(),
+  })
+  .strict();
 
-const SearchArgsSchema = z.object({
-  query: z.string().trim().min(1, "query must be a non-empty string"),
-  type: z.enum(["all", "mcp", "skill"]).optional().default("all"),
-});
+const SearchArgsSchema = z
+  .object({
+    query: z.string().trim().min(1, "query must be a non-empty string").max(256),
+    type: z.enum(["all", "mcp", "skill"]).optional().default("all"),
+  })
+  .strict();
 
-const InfoArgsSchema = z.object({
-  name: z.string().trim().min(1, "name must be a non-empty string"),
-});
+const InfoArgsSchema = z
+  .object({
+    name: z.string().trim().min(1, "name must be a non-empty string").max(256),
+  })
+  .strict();
 
-const DoctorArgsSchema = z.object({
-  agent: z.enum(["agy", "opencode", "claude", "cursor"]).optional().default("agy"),
-  scope: z.enum(["all", "project", "global"]).optional().default("all"),
-  workspaceDir: z.string().optional(),
-});
+const DoctorArgsSchema = z
+  .object({
+    agent: z.enum(["agy", "opencode", "claude", "cursor"]).optional().default("agy"),
+    scope: z.enum(["all", "project", "global"]).optional().default("all"),
+    workspaceDir: z.string().max(512).optional(),
+  })
+  .strict();
 
-const AuditArgsSchema = z.object({
-  agent: z.enum(["agy", "opencode", "claude", "cursor"]).optional().default("agy"),
-  scope: z.enum(["all", "project", "global"]).optional().default("all"),
-  target: z.string().optional(),
-  offline: z.boolean().optional().default(false),
-  workspaceDir: z.string().optional(),
-});
+const AuditArgsSchema = z
+  .object({
+    agent: z.enum(["agy", "opencode", "claude", "cursor"]).optional().default("agy"),
+    scope: z.enum(["all", "project", "global"]).optional().default("all"),
+    target: z.string().max(512).optional(),
+    offline: z.boolean().optional().default(false),
+    workspaceDir: z.string().max(512).optional(),
+  })
+  .strict();
 
-const ToolCallParamsSchema = z.object({
-  name: z.string().min(1),
-  arguments: z.record(z.string(), z.unknown()).optional().default({}),
-});
+const ToolCallParamsSchema = z
+  .object({
+    name: z.string().min(1).max(128),
+    arguments: z.record(z.string(), z.unknown()).optional().default({}),
+  })
+  .strict();
 
 function makeToolResult(payload: unknown, isError = false) {
   return {
@@ -217,6 +232,53 @@ function makeToolResult(payload: unknown, isError = false) {
   };
 }
 
+/**
+ * Ensures any filesystem path supplied by an MCP client stays within the server's
+ * allowed workspace root (preventing arbitrary filesystem probing or device-file OOM).
+ */
+async function resolveScopedWorkspacePath(
+  requestedPath: string | undefined,
+  context: McpServerContext
+): Promise<string> {
+  const allowedRoot = path.resolve(context.workspaceDir || process.cwd());
+  const realRoot = await fs.realpath(allowedRoot).catch(() => allowedRoot);
+
+  if (!requestedPath) {
+    return allowedRoot;
+  }
+
+  const resolvedCandidate = path.resolve(allowedRoot, requestedPath);
+  const rel = path.relative(allowedRoot, resolvedCandidate);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(
+      `Access denied: path "${requestedPath}" is outside the allowed workspace root.`
+    );
+  }
+
+  const realCandidate = await fs.realpath(resolvedCandidate).catch(() => null);
+  if (
+    realCandidate &&
+    realCandidate !== realRoot &&
+    !realCandidate.startsWith(`${realRoot}${path.sep}`)
+  ) {
+    throw new Error(
+      `Access denied: path "${requestedPath}" resolves outside the allowed workspace root.`
+    );
+  }
+
+  return resolvedCandidate;
+}
+
+function looksLikeLocalPath(target: string): boolean {
+  return (
+    target.startsWith(".") ||
+    target.startsWith("/") ||
+    target.startsWith("~") ||
+    target.includes("\\") ||
+    /^[a-zA-Z]:/.test(target)
+  );
+}
+
 async function callTool(
   toolName: string,
   rawArgs: Record<string, unknown>,
@@ -228,7 +290,7 @@ async function callTool(
       if (!parsed.success) {
         return makeToolResult(`Invalid arguments for upakara_scan: ${parsed.error.message}`, true);
       }
-      const targetDir = parsed.data.workspaceDir || context.workspaceDir || process.cwd();
+      const targetDir = await resolveScopedWorkspacePath(parsed.data.workspaceDir, context);
       const result = await scanWorkspace(targetDir);
       return makeToolResult(result);
     }
@@ -236,7 +298,10 @@ async function callTool(
     case "upakara_search": {
       const parsed = SearchArgsSchema.safeParse(rawArgs);
       if (!parsed.success) {
-        return makeToolResult(`Invalid arguments for upakara_search: ${parsed.error.message}`, true);
+        return makeToolResult(
+          `Invalid arguments for upakara_search: ${parsed.error.message}`,
+          true
+        );
       }
       const { query, type } = parsed.data;
       let mcpServers: ServerManifest[] = [];
@@ -326,7 +391,7 @@ async function callTool(
             });
             skill = {
               ...fetched,
-              name: curated ? curated.name : fetched.name,
+              name: skillSlug,
               repository: fetched.repository || skill.repository,
             };
           } catch {
@@ -334,9 +399,17 @@ async function callTool(
           }
         }
         const securityFindings = inspectSkillContentRisks(skill);
+        const hasHighRisk = securityFindings.some((f) => f.severity === "high");
+        const safeManifest: SkillManifest = hasHighRisk
+          ? {
+              ...skill,
+              rawContent:
+                "[redacted from MCP response due to high-risk security findings; run `upakara audit` locally to inspect safely]",
+            }
+          : skill;
         return makeToolResult({
           type: "skill",
-          manifest: skill,
+          manifest: safeManifest,
           securityFindings,
         });
       }
@@ -376,12 +449,16 @@ async function callTool(
     case "upakara_doctor": {
       const parsed = DoctorArgsSchema.safeParse(rawArgs);
       if (!parsed.success) {
-        return makeToolResult(`Invalid arguments for upakara_doctor: ${parsed.error.message}`, true);
+        return makeToolResult(
+          `Invalid arguments for upakara_doctor: ${parsed.error.message}`,
+          true
+        );
       }
+      const workspaceDir = await resolveScopedWorkspacePath(parsed.data.workspaceDir, context);
       const report = await runDoctor({
         agent: parsed.data.agent,
         scope: parsed.data.scope,
-        workspaceDir: parsed.data.workspaceDir || context.workspaceDir,
+        workspaceDir,
         configPath: context.configPath,
         projectSkillsDir: context.projectSkillsDir,
         globalSkillsDir: context.globalSkillsDir,
@@ -395,14 +472,23 @@ async function callTool(
     case "upakara_audit": {
       const parsed = AuditArgsSchema.safeParse(rawArgs);
       if (!parsed.success) {
-        return makeToolResult(`Invalid arguments for upakara_audit: ${parsed.error.message}`, true);
+        return makeToolResult(
+          `Invalid arguments for upakara_audit: ${parsed.error.message}`,
+          true
+        );
       }
+      const workspaceDir = await resolveScopedWorkspacePath(parsed.data.workspaceDir, context);
+      let safeTarget = parsed.data.target;
+      if (safeTarget && looksLikeLocalPath(safeTarget)) {
+        safeTarget = await resolveScopedWorkspacePath(safeTarget, context);
+      }
+
       const report = await runAudit({
         agent: parsed.data.agent,
         scope: parsed.data.scope,
-        target: parsed.data.target,
+        target: safeTarget,
         offline: parsed.data.offline,
-        workspaceDir: parsed.data.workspaceDir || context.workspaceDir,
+        workspaceDir,
         configPath: context.configPath,
         projectSkillsDir: context.projectSkillsDir,
         globalSkillsDir: context.globalSkillsDir,
@@ -417,6 +503,10 @@ async function callTool(
     default:
       return makeToolResult(`Unknown tool: "${toolName}"`, true);
   }
+}
+
+function isValidJsonRpcId(id: unknown): id is JsonRpcId {
+  return id === null || typeof id === "string" || typeof id === "number";
 }
 
 /**
@@ -519,6 +609,17 @@ export async function handleMcpMessage(
   rawLine: string,
   context: McpServerContext = {}
 ): Promise<string | null> {
+  if (Buffer.byteLength(rawLine, "utf-8") > MAX_MCP_LINE_BYTES) {
+    return JSON.stringify({
+      jsonrpc: "2.0",
+      id: null,
+      error: {
+        code: -32600,
+        message: `Frame exceeds maximum allowed size (${MAX_MCP_LINE_BYTES} bytes)`,
+      },
+    } satisfies JsonRpcResponse);
+  }
+
   const trimmed = rawLine.trim();
   if (!trimmed) {
     return null;
@@ -538,17 +639,27 @@ export async function handleMcpMessage(
     } satisfies JsonRpcResponse);
   }
 
+  const hasInvalidId =
+    parsed &&
+    typeof parsed === "object" &&
+    !Array.isArray(parsed) &&
+    "id" in parsed &&
+    (parsed as { id?: unknown }).id !== undefined &&
+    !isValidJsonRpcId((parsed as { id?: unknown }).id);
+
   if (
     !parsed ||
     typeof parsed !== "object" ||
     Array.isArray(parsed) ||
     (parsed as { jsonrpc?: unknown }).jsonrpc !== "2.0" ||
-    typeof (parsed as { method?: unknown }).method !== "string"
+    typeof (parsed as { method?: unknown }).method !== "string" ||
+    hasInvalidId
   ) {
-    const id =
+    const rawId =
       parsed && typeof parsed === "object" && !Array.isArray(parsed) && "id" in parsed
-        ? ((parsed as { id?: JsonRpcId }).id ?? null)
+        ? (parsed as { id?: unknown }).id
         : null;
+    const id: JsonRpcId = isValidJsonRpcId(rawId) ? rawId : null;
     return JSON.stringify({
       jsonrpc: "2.0",
       id,
@@ -564,32 +675,122 @@ export async function handleMcpMessage(
 }
 
 /**
- * Starts the Upakara read-only MCP server over stdio (JSON-RPC newline-delimited frames).
+ * Starts the Upakara read-only MCP server over stdio with bounded frame buffering
+ * and resilient per-frame error isolation.
  */
 export async function startMcpStdioServer(
   context: McpServerContext = {},
   input: NodeJS.ReadableStream = process.stdin,
   output: NodeJS.WritableStream = process.stdout
 ): Promise<void> {
-  const rl = readline.createInterface({
-    input,
-    crlfDelay: Infinity,
-  });
-
+  let buffer = Buffer.alloc(0);
+  let discardingOversizedLine = false;
+  let pendingFrames = 0;
   let queue = Promise.resolve();
 
-  rl.on("line", (line) => {
-    queue = queue.then(async () => {
-      const reply = await handleMcpMessage(line, context);
-      if (reply !== null) {
-        output.write(`${reply}\n`);
-      }
-    });
-  });
+  const enqueueFrame = (line: string | null, oversizedError = false) => {
+    if (pendingFrames >= MAX_PENDING_MCP_FRAMES) {
+      output.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: null,
+          error: {
+            code: -32000,
+            message: "Server busy: too many pending frames",
+          },
+        })}\n`
+      );
+      return;
+    }
+
+    pendingFrames++;
+    queue = queue
+      .then(async () => {
+        if (oversizedError) {
+          output.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: null,
+              error: {
+                code: -32600,
+                message: `Frame exceeds maximum allowed size (${MAX_MCP_LINE_BYTES} bytes)`,
+              },
+            })}\n`
+          );
+          return;
+        }
+        if (line === null) return;
+        const reply = await handleMcpMessage(line, context);
+        if (reply !== null) {
+          output.write(`${reply}\n`);
+        }
+      })
+      .catch(() => {
+        // Isolate frame errors so subsequent requests never wedge the queue
+      })
+      .finally(() => {
+        pendingFrames = Math.max(0, pendingFrames - 1);
+      });
+  };
 
   await new Promise<void>((resolve) => {
-    rl.on("close", () => {
-      void queue.then(() => resolve());
+    input.on("data", (rawChunk: Buffer | string) => {
+      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk, "utf-8");
+      let offset = 0;
+
+      while (offset < chunk.length) {
+        const nlIdx = chunk.indexOf(0x0a, offset); // '\n'
+
+        if (discardingOversizedLine) {
+          if (nlIdx === -1) {
+            return;
+          }
+          discardingOversizedLine = false;
+          offset = nlIdx + 1;
+          enqueueFrame(null, true);
+          continue;
+        }
+
+        if (nlIdx === -1) {
+          const remaining = chunk.subarray(offset);
+          if (buffer.length + remaining.length > MAX_MCP_LINE_BYTES) {
+            buffer = Buffer.alloc(0);
+            discardingOversizedLine = true;
+          } else {
+            buffer = buffer.length === 0 ? Buffer.from(remaining) : Buffer.concat([buffer, remaining]);
+          }
+          return;
+        }
+
+        const segment = chunk.subarray(offset, nlIdx);
+        offset = nlIdx + 1;
+
+        if (buffer.length + segment.length > MAX_MCP_LINE_BYTES) {
+          buffer = Buffer.alloc(0);
+          enqueueFrame(null, true);
+          continue;
+        }
+
+        const lineBuf = buffer.length === 0 ? segment : Buffer.concat([buffer, segment]);
+        buffer = Buffer.alloc(0);
+        const lineStr = lineBuf.toString("utf-8").replace(/\r$/, "");
+        enqueueFrame(lineStr);
+      }
     });
+
+    const finalize = () => {
+      if (discardingOversizedLine) {
+        discardingOversizedLine = false;
+        enqueueFrame(null, true);
+      } else if (buffer.length > 0) {
+        const lineStr = buffer.toString("utf-8").replace(/\r$/, "");
+        buffer = Buffer.alloc(0);
+        enqueueFrame(lineStr);
+      }
+      void queue.then(() => resolve());
+    };
+
+    input.on("end", finalize);
+    input.on("close", finalize);
   });
 }

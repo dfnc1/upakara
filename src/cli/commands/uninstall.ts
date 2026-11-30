@@ -6,7 +6,8 @@ import { getAgentAdapter } from "../../core/install/adapter.js";
 import { generateServerKey } from "../../core/install/agy.js";
 import { createConfigBackup } from "../../core/install/backup.js";
 import { formatRemovalDiff } from "../../core/install/diff.js";
-import { validateSkillSlug } from "../../core/install/security.js";
+import { ConfigParseError } from "../../core/install/fs-safe.js";
+import { SkillSecurityError, validateSkillSlug } from "../../core/install/security.js";
 import { uninstallSkill } from "../../core/install/skill.js";
 
 export interface UninstallCommandOptions {
@@ -89,18 +90,25 @@ export async function uninstallCommand(
   };
 
   let targetConfigPath: string;
+  let isProjectTarget = false;
   if (options.configPath) {
     targetConfigPath = options.configPath;
   } else if (options.scope) {
     targetConfigPath = adapter.getConfigPath(options.scope, workspaceDir);
+    isProjectTarget = options.scope === "project";
   } else {
     // Auto-detect project config first if it contains the server, otherwise fall back to global
     const projectPath = adapter.getConfigPath("project", workspaceDir);
     if (await pathExists(projectPath)) {
-      const projectCfg = await adapter.loadConfig(projectPath);
-      if (findMatchingServerKey(adapter.getServers(projectCfg), trimmed)) {
-        targetConfigPath = projectPath;
-      } else {
+      try {
+        const projectCfg = await adapter.loadConfig(projectPath, { boundaryDir: workspaceDir });
+        if (findMatchingServerKey(adapter.getServers(projectCfg), trimmed)) {
+          targetConfigPath = projectPath;
+          isProjectTarget = true;
+        } else {
+          targetConfigPath = adapter.getConfigPath("global", workspaceDir);
+        }
+      } catch {
         targetConfigPath = adapter.getConfigPath("global", workspaceDir);
       }
     } else {
@@ -108,7 +116,19 @@ export async function uninstallCommand(
     }
   }
 
-  const currentConfig = await adapter.loadConfig(targetConfigPath);
+  const boundaryDir = isProjectTarget ? workspaceDir : undefined;
+
+  let currentConfig;
+  try {
+    currentConfig = await adapter.loadConfig(targetConfigPath, { boundaryDir });
+  } catch (err: unknown) {
+    if (err instanceof ConfigParseError || err instanceof SkillSecurityError) {
+      errLog(pc.red(`Error: ${err.message}`));
+      process.exitCode = 1;
+      return 1;
+    }
+    throw err;
+  }
   const configuredServers = adapter.getServers(currentConfig);
 
   const matchedKey = findMatchingServerKey(configuredServers, trimmed);
@@ -176,14 +196,23 @@ export async function uninstallCommand(
     return 0;
   }
 
-  // Backup existing config
-  const backup = await createConfigBackup(targetConfigPath);
-  if (backup) {
-    log(pc.dim(`Created backup: ${backup.backupPath}`));
-  }
+  try {
+    // Backup existing config
+    const backup = await createConfigBackup(targetConfigPath, { boundaryDir });
+    if (backup) {
+      log(pc.dim(`Created backup: ${backup.backupPath}`));
+    }
 
-  adapter.removeServerConfig(currentConfig, serverKey);
-  await adapter.saveConfig(currentConfig, targetConfigPath);
+    adapter.removeServerConfig(currentConfig, serverKey);
+    await adapter.saveConfig(currentConfig, targetConfigPath, { boundaryDir });
+  } catch (err: unknown) {
+    if (err instanceof SkillSecurityError || err instanceof ConfigParseError) {
+      errLog(pc.red(`Security Error: ${err.message}`));
+      process.exitCode = 1;
+      return 1;
+    }
+    throw err;
+  }
 
   log(pc.green(`✓ Successfully removed "${serverKey}" from ${adapter.displayName}!`));
   log(`Restart ${adapter.displayName} or start a new session to apply changes.`);

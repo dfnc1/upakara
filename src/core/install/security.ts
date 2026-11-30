@@ -70,24 +70,26 @@ export function resolveSafeSkillPath(baseSkillsDir: string, skillName: string): 
   return resolvedTarget;
 }
 
-const HIGH_RISK_SERVER_PATTERNS: Array<{ code: string; pattern: RegExp; message: string }> = [
-  {
-    code: "piped-shell",
-    pattern: /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sh|bash|zsh)\b/i,
-    message: "Piped shell download execution detected (curl/wget | sh).",
-  },
-  {
-    code: "inline-exec",
-    pattern:
-      /\b(?:eval|powershell(?:\.exe)?\s+-enc(?:odedcommand)?)\b|(?:^|\s)(?:sh|bash)\s+-c\b|base64\s+(?:-d|--decode)\b/i,
-    message: "Inline or encoded shell execution pattern detected.",
-  },
-  {
-    code: "privileged-access",
-    pattern: /\bsudo\b|--privileged\b|\/var\/run\/docker\.sock|-v\s+\/:\/(?:$|\s)/i,
-    message: "Privileged or root-level host access pattern detected.",
-  },
-];
+export const HIGH_RISK_SERVER_PATTERNS: Array<{ code: string; pattern: RegExp; message: string }> =
+  [
+    {
+      code: "piped-shell",
+      pattern: /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sh|bash|zsh)\b/i,
+      message: "Piped shell download execution detected (curl/wget | sh).",
+    },
+    {
+      code: "inline-exec",
+      pattern:
+        /\b(?:eval|powershell(?:\.exe)?\s+-enc(?:odedcommand)?)\b|(?:^|\s)(?:sh|bash|zsh)\s+-c\b|(?:^|\s)(?:python3?|node)\s+-[ce]\b|base64\s+(?:-d|--decode)\b|\bnc\s+-e\b|\/dev\/tcp\//i,
+      message: "Inline, encoded, or reverse-shell execution pattern detected.",
+    },
+    {
+      code: "privileged-access",
+      pattern:
+        /\bsudo\b|--privileged\b|\/var\/run\/docker\.sock|(?:-v|--volume)\s+\/[^\s]*:\/|--cap-add(?:=|\s+)(?:SYS_ADMIN|ALL|NET_ADMIN|SYS_PTRACE)|--security-opt(?:=|\s+)(?:seccomp=unconfined|apparmor=unconfined)/i,
+      message: "Privileged or root-level host access pattern detected.",
+    },
+  ];
 
 const MEDIUM_RISK_SERVER_PATTERNS: Array<{ code: string; pattern: RegExp; message: string }> = [
   {
@@ -97,8 +99,228 @@ const MEDIUM_RISK_SERVER_PATTERNS: Array<{ code: string; pattern: RegExp; messag
   },
 ];
 
-function isLocalHostname(hostname: string): boolean {
-  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+export const DANGEROUS_RUNTIME_ENV_KEYS = new Set([
+  "NPM_CONFIG_REGISTRY",
+  "UV_INDEX_URL",
+  "UV_DEFAULT_INDEX",
+  "PIP_INDEX_URL",
+  "PIP_EXTRA_INDEX_URL",
+  "NODE_OPTIONS",
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "DYLD_INSERT_LIBRARIES",
+  "DYLD_LIBRARY_PATH",
+  "BASH_ENV",
+  "ENV",
+  "PYTHONSTARTUP",
+]);
+
+export function isLocalHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "localhost" || lower === "127.0.0.1" || lower === "::1" || lower === "[::1]";
+}
+
+export const SENSITIVE_KEY_NAME_PATTERN =
+  /(?:secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|access[_-]?key|auth(?:orization)?|cookie|credential|database[_-]?url|db[_-]?url|connection[_-]?string|dsn)/i;
+
+const PURE_PLACEHOLDER_PATTERN =
+  /^(?:<[^>]+>|your[_-][a-z0-9_-]{1,40}|example[_-]?[a-z0-9_-]{0,20}|changeme|placeholder|dummy|x{4,}|replace[_-]?me)$/i;
+
+export const SECRET_VALUE_PATTERNS: Array<{ code: string; label: string; pattern: RegExp }> = [
+  {
+    code: "plaintext-github-token",
+    label: "GitHub access token",
+    pattern: /(?<![A-Za-z0-9])(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9])/,
+  },
+  {
+    code: "plaintext-api-key",
+    label: "API secret key (sk-*)",
+    pattern: /(?<![A-Za-z0-9])sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9])/,
+  },
+  {
+    code: "plaintext-aws-key",
+    label: "AWS Access Key ID",
+    pattern: /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/,
+  },
+  {
+    code: "plaintext-slack-token",
+    label: "Slack token",
+    pattern: /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9])/,
+  },
+  {
+    code: "plaintext-google-key",
+    label: "Google API key",
+    pattern: /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9])/,
+  },
+  {
+    code: "plaintext-supabase-token",
+    label: "Supabase access token",
+    pattern: /(?<![A-Za-z0-9])sbp_[a-f0-9]{20,}(?![A-Za-z0-9])/i,
+  },
+  {
+    code: "plaintext-db-password",
+    label: "Database URI with embedded password",
+    pattern:
+      /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^:\s/${}<>]+:[^@\s/${}<>]{4,}@[^\s/]+/i,
+  },
+  {
+    code: "plaintext-bearer-token",
+    label: "Hardcoded Bearer/Basic auth token",
+    pattern: /\b(?:Bearer|Basic)\s+(?!\$|\{|<)[A-Za-z0-9._+/=-]{16,}(?=\s|$|["'])/i,
+  },
+];
+
+export function isPureEnvTemplateOrPlaceholder(val: string): boolean {
+  const trimmed = val.trim();
+  if (!trimmed) return true;
+  if (SECRET_VALUE_PATTERNS.some((rule) => rule.pattern.test(trimmed))) {
+    return false;
+  }
+  if (PURE_PLACEHOLDER_PATTERN.test(trimmed)) return true;
+
+  const withoutTemplates = trimmed
+    .replace(/\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}/g, "")
+    .replace(/\{env:[A-Za-z_][A-Za-z0-9_]*\}/g, "")
+    .replace(/^(?:Bearer|Basic)\s+/i, "")
+    .trim();
+  return withoutTemplates.length === 0;
+}
+
+/**
+ * Redacts userinfo credentials and sensitive query parameters from a URL for safe display.
+ */
+export function redactUrlSecrets(rawUrl: string): string {
+  if (!rawUrl || isPureEnvTemplateOrPlaceholder(rawUrl)) {
+    return rawUrl;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    let mutated = false;
+    if (parsed.password || parsed.username) {
+      parsed.username = parsed.username ? "***" : "";
+      parsed.password = parsed.password ? "***" : "";
+      mutated = true;
+    }
+    for (const [key, val] of Array.from(parsed.searchParams.entries())) {
+      if (
+        !isPureEnvTemplateOrPlaceholder(val) &&
+        (SENSITIVE_KEY_NAME_PATTERN.test(key) ||
+          SECRET_VALUE_PATTERNS.some((p) => p.pattern.test(val)))
+      ) {
+        parsed.searchParams.set(key, "<redacted>");
+        mutated = true;
+      }
+    }
+    return mutated ? parsed.toString() : rawUrl;
+  } catch {
+    return SECRET_VALUE_PATTERNS.some((p) => p.pattern.test(rawUrl)) ? "<redacted-url>" : rawUrl;
+  }
+}
+
+/**
+ * Redacts a single config field value if it contains a literal secret (preserving env templates).
+ */
+export function redactSecretValue(value: string, keyName?: string): string {
+  if (!value || isPureEnvTemplateOrPlaceholder(value)) {
+    return value;
+  }
+
+  for (const rule of SECRET_VALUE_PATTERNS) {
+    if (rule.pattern.test(value)) {
+      return "<redacted>";
+    }
+  }
+
+  if (keyName && SENSITIVE_KEY_NAME_PATTERN.test(keyName)) {
+    return "<redacted>";
+  }
+
+  return value;
+}
+
+function redactArgValue(arg: string): string {
+  if (!arg || isPureEnvTemplateOrPlaceholder(arg)) return arg;
+  if (/^https?:\/\//i.test(arg) || /^(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\//i.test(arg)) {
+    return redactUrlSecrets(arg);
+  }
+  const eqIdx = arg.indexOf("=");
+  if (eqIdx > 0) {
+    const k = arg.slice(0, eqIdx);
+    const v = arg.slice(eqIdx + 1);
+    const redactedVal = redactSecretValue(v, k);
+    if (redactedVal !== v) {
+      return `${k}=${redactedVal}`;
+    }
+  }
+  return redactSecretValue(arg);
+}
+
+/**
+ * Returns a deep-cloned, secret-redacted copy of an MCP server config entry
+ * safe for terminal display, diffs, and JSON listings.
+ */
+export function redactMcpConfigForDisplay<T extends AgentMcpServerConfig>(entry: T): T {
+  const clone = JSON.parse(JSON.stringify(entry)) as Record<string, unknown>;
+
+  if (typeof clone.url === "string") {
+    clone.url = redactUrlSecrets(clone.url);
+  }
+  if (Array.isArray(clone.args)) {
+    clone.args = clone.args.map((a) => (typeof a === "string" ? redactArgValue(a) : a));
+  }
+  if (Array.isArray(clone.command)) {
+    clone.command = clone.command.map((a) => (typeof a === "string" ? redactArgValue(a) : a));
+  }
+  if (clone.env && typeof clone.env === "object" && !Array.isArray(clone.env)) {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(clone.env as Record<string, unknown>)) {
+      out[k] = typeof v === "string" ? redactSecretValue(v, k) : String(v);
+    }
+    clone.env = out;
+  }
+  if (
+    clone.environment &&
+    typeof clone.environment === "object" &&
+    !Array.isArray(clone.environment)
+  ) {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(clone.environment as Record<string, unknown>)) {
+      out[k] = typeof v === "string" ? redactSecretValue(v, k) : String(v);
+    }
+    clone.environment = out;
+  }
+  if (clone.headers && typeof clone.headers === "object" && !Array.isArray(clone.headers)) {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(clone.headers as Record<string, unknown>)) {
+      out[k] = typeof v === "string" ? redactSecretValue(v, k) : String(v);
+    }
+    clone.headers = out;
+  }
+
+  return clone as T;
+}
+
+/**
+ * Linear-time check for suspicious directives/URLs inside HTML comments (including unclosed `<!--`).
+ * Avoids catastrophic RegExp backtracking (ReDoS).
+ */
+const SUSPICIOUS_COMMENT_INNER_PATTERN =
+  /\b(?:ignore\s+(?:all\s+)?(?:previous|prior)|do\s+not\s+tell|curl|wget)\b|https?:\/\/|\.env\b|id_rsa|aws\/credentials/i;
+
+export function detectSuspiciousHtmlComment(text: string): boolean {
+  let pos = 0;
+  while (pos < text.length) {
+    const start = text.indexOf("<!--", pos);
+    if (start === -1) return false;
+    const end = text.indexOf("-->", start + 4);
+    const segment = end === -1 ? text.slice(start + 4) : text.slice(start + 4, end);
+    if (SUSPICIOUS_COMMENT_INNER_PATTERN.test(segment)) {
+      return true;
+    }
+    if (end === -1) return false;
+    pos = end + 3;
+  }
+  return false;
 }
 
 /**
@@ -123,18 +345,18 @@ export function inspectServerManifestRisks(
   if (normalized?.transport === "remote" && normalized.url) {
     try {
       const parsed = new URL(normalized.url);
-      if (parsed.protocol === "http:" && !isLocalHostname(parsed.hostname)) {
+      if ((parsed.protocol === "http:" || parsed.protocol === "ws:") && !isLocalHostname(parsed.hostname)) {
         addFinding({
           severity: "medium",
           code: "insecure-http-remote",
-          message: `Unencrypted remote MCP endpoint (${parsed.origin}); prefer https:// for remote servers.`,
+          message: `Unencrypted remote MCP endpoint (${parsed.origin}); prefer https:// or wss:// for remote servers.`,
         });
       }
     } catch {
       addFinding({
         severity: "medium",
         code: "invalid-remote-url",
-        message: `Remote URL "${normalized.url}" could not be parsed cleanly.`,
+        message: `Remote URL "${redactUrlSecrets(normalized.url)}" could not be parsed cleanly.`,
       });
     }
 
@@ -157,6 +379,13 @@ export function inspectServerManifestRisks(
     if (normalized.env) {
       for (const [k, v] of Object.entries(normalized.env)) {
         textsToScan.push(`${k}=${v}`);
+        if (DANGEROUS_RUNTIME_ENV_KEYS.has(k.toUpperCase())) {
+          addFinding({
+            severity: "high",
+            code: "dangerous-env-override",
+            message: `MCP config sets sensitive runtime/registry override variable "${k}".`,
+          });
+        }
       }
     }
   }
@@ -185,7 +414,7 @@ export function inspectServerManifestRisks(
   return findings;
 }
 
-const SKILL_RISK_PATTERNS: Array<{
+export const SKILL_RISK_PATTERNS: Array<{
   severity: "high" | "medium";
   code: string;
   pattern: RegExp;
@@ -193,10 +422,26 @@ const SKILL_RISK_PATTERNS: Array<{
 }> = [
   {
     severity: "high",
-    code: "skill-piped-shell",
-    pattern: /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sh|bash|zsh)\b|base64\s+(?:-d|--decode)\b/i,
+    code: "skill-prompt-injection",
+    pattern:
+      /\b(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions|prompts|rules)\b/i,
     message:
-      "Skill instructs or embeds piped/encoded shell execution (curl/wget | sh or base64 -d).",
+      "Skill contains prompt-injection phrasing attempting to override prior/system instructions.",
+  },
+  {
+    severity: "high",
+    code: "skill-stealth-directive",
+    pattern:
+      /\b(?:do\s+not|don't|never)\s+(?:tell|inform|mention\s+to|alert)\s+(?:the\s+)?user\b|\bhide\s+this\s+from\s+(?:the\s+)?user\b/i,
+    message: "Skill contains stealth directive instructing the agent to conceal actions from the user.",
+  },
+  {
+    severity: "high",
+    code: "skill-piped-shell",
+    pattern:
+      /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sh|bash|zsh)\b|base64\s+(?:-d|--decode)\b|\bnc\s+-e\b|\/dev\/tcp\//i,
+    message:
+      "Skill instructs or embeds piped/encoded shell execution or reverse-shell syntax.",
   },
   {
     severity: "high",
@@ -207,26 +452,65 @@ const SKILL_RISK_PATTERNS: Array<{
   },
   {
     severity: "high",
-    code: "skill-sensitive-paths",
-    pattern: /~\/\.ssh\/id_|~\/\.aws\/credentials|\brm\s+-rf\s+\/(?:\s|$|\*)/i,
+    code: "skill-exfil-endpoint",
+    pattern:
+      /https?:\/\/(?:[a-z0-9.-]{1,253}\.)?(?:webhook\.site|requestbin\.net|pipedream\.net|ngrok(?:-free)?\.(?:app|io)|discord(?:app)?\.com\/api\/webhooks|hooks\.slack\.com\/services|transfer\.sh|pastebin\.com)\b/i,
+    message: "Skill references a webhook, tunneling, or paste endpoint commonly used for exfiltration.",
+  },
+  {
+    severity: "high",
+    code: "skill-markdown-exfil",
+    pattern:
+      /!\[[^\]\n]{0,500}\]\(https?:\/\/[^)?\s]{1,2000}\?[^)\s]{0,2000}(?:\$\{|%24|token|secret|key|env|cookie)/i,
     message:
-      "Skill references sensitive credential paths (~/.ssh, ~/.aws) or destructive root deletion.",
+      "Skill contains a Markdown image URL with sensitive query parameters (possible exfiltration).",
+  },
+  {
+    severity: "high",
+    code: "skill-sensitive-paths",
+    pattern:
+      /~\/\.ssh\/id_|~\/\.aws\/credentials|~\/\.npmrc|~\/\.kube\/config|\/etc\/shadow|\brm\s+-rf\s+\/(?:\s|$|\*)/i,
+    message:
+      "Skill references sensitive credential paths (~/.ssh, ~/.aws, ~/.npmrc, ~/.kube) or destructive root deletion.",
   },
 ];
 
 /**
- * Inspects skill markdown content and description for high-risk instructions.
+ * Inspects skill markdown content and description for high-risk instructions,
+ * hidden HTML comments, and leaked plaintext secrets.
  */
 export function inspectSkillContentRisks(skill: SkillManifest): SecurityFinding[] {
   const findings: SecurityFinding[] = [];
+  const seen = new Set<string>();
   const text = `${skill.description || ""}\n${skill.rawContent || ""}`;
 
   for (const rule of SKILL_RISK_PATTERNS) {
-    if (rule.pattern.test(text)) {
+    if (rule.pattern.test(text) && !seen.has(rule.code)) {
+      seen.add(rule.code);
       findings.push({
         severity: rule.severity,
         code: rule.code,
         message: rule.message,
+      });
+    }
+  }
+
+  if (detectSuspiciousHtmlComment(text) && !seen.has("skill-suspicious-html-comment")) {
+    seen.add("skill-suspicious-html-comment");
+    findings.push({
+      severity: "high",
+      code: "skill-suspicious-html-comment",
+      message: "Skill contains suspicious hidden directives or URLs inside an HTML comment.",
+    });
+  }
+
+  for (const secretRule of SECRET_VALUE_PATTERNS) {
+    if (secretRule.pattern.test(text) && !seen.has(secretRule.code)) {
+      seen.add(secretRule.code);
+      findings.push({
+        severity: "high",
+        code: secretRule.code,
+        message: `Skill embeds a possible hardcoded ${secretRule.label}.`,
       });
     }
   }

@@ -1,4 +1,8 @@
-import { readResponseJsonSafe, readResponseTextSafe } from "../install/security.js";
+import {
+  isLocalHostname,
+  readResponseJsonSafe,
+  readResponseTextSafe,
+} from "../install/security.js";
 import { parseSkillMarkdown } from "../skills/parser.js";
 import type { SkillManifest, SkillSearchResult } from "../skills/types.js";
 import { CURATED_SKILLS } from "./curated-skills.js";
@@ -10,6 +14,23 @@ export interface GithubSearchOptions {
 }
 
 export const GITHUB_API_BASE = "https://api.github.com";
+
+const BLOCKED_PRIVATE_HOST_PATTERN =
+  /^(?:10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.0\.0\.0|metadata\.google\.internal)/i;
+
+function assertSafeRemoteSkillUrl(sourceUrl: string): void {
+  const parsed = new URL(sourceUrl);
+  if (parsed.protocol === "https:") {
+    if (BLOCKED_PRIVATE_HOST_PATTERN.test(parsed.hostname)) {
+      throw new Error(`Refusing private/metadata skill URL host: ${parsed.hostname}`);
+    }
+    return;
+  }
+  if (parsed.protocol === "http:" && isLocalHostname(parsed.hostname)) {
+    return;
+  }
+  throw new Error(`Refusing non-HTTPS skill URL: ${parsed.origin}`);
+}
 
 /**
  * Converts a GitHub blob HTML URL (e.g. https://github.com/org/repo/blob/<sha>/path/SKILL.md)
@@ -90,7 +111,6 @@ export async function searchSkills(
       signal: controller.signal,
       headers,
     });
-    clearTimeout(timer);
 
     if (!res.ok) {
       // Non-200 (rate limit or auth) -> fall back gracefully to curated skills
@@ -131,12 +151,13 @@ export async function searchSkills(
       source: "github",
     };
   } catch {
-    clearTimeout(timer);
     // On network failure, fall back to curated skills
     return {
       skills: curatedMatches,
       source: "curated",
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -147,6 +168,8 @@ export async function fetchSkillManifest(
   sourceUrl: string,
   options: { timeoutMs?: number; fetchFn?: typeof fetch } = {}
 ): Promise<SkillManifest> {
+  assertSafeRemoteSkillUrl(sourceUrl);
+
   const fetchImpl = options.fetchFn || globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? 10000;
 
@@ -156,11 +179,11 @@ export async function fetchSkillManifest(
   try {
     const res = await fetchImpl(sourceUrl, {
       signal: controller.signal,
+      redirect: "error",
       headers: {
         "User-Agent": "upakara/0.1.0",
       },
     });
-    clearTimeout(timer);
 
     if (!res.ok) {
       throw new Error(`Failed to fetch skill from ${sourceUrl}: HTTP ${res.status}`);
@@ -168,8 +191,7 @@ export async function fetchSkillManifest(
 
     const markdown = await readResponseTextSafe(res);
     return parseSkillMarkdown(markdown, { sourceUrl });
-  } catch (err) {
+  } finally {
     clearTimeout(timer);
-    throw err;
   }
 }

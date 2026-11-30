@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { writeFileAtomicSafe } from "./install/fs-safe.js";
 import {
   type CacheData,
   CacheDataSchema,
@@ -13,6 +14,7 @@ export type { CacheData, CacheServerEntry } from "./types.js";
 export const DEFAULT_CACHE_DIR = path.join(os.homedir(), ".upakara");
 export const DEFAULT_CACHE_FILE = path.join(DEFAULT_CACHE_DIR, "cache.json");
 export const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+export const MAX_CACHE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export function getCacheFilePath(customPath?: string): string {
   if (customPath) return customPath;
@@ -31,11 +33,15 @@ export function isCacheValid(cache: CacheData | null, ttlMs: number = DEFAULT_TT
 }
 
 /**
- * Reads and validates cache from disk. Returns null if missing or invalid.
+ * Reads and validates cache from disk with a 10 MB size guard. Returns null if missing or invalid.
  */
 export async function loadCache(customPath?: string): Promise<CacheData | null> {
   const filePath = getCacheFilePath(customPath);
   try {
+    const stat = await fs.stat(filePath);
+    if (stat.size > MAX_CACHE_BYTES) {
+      return null;
+    }
     const raw = await fs.readFile(filePath, "utf-8");
     const json = JSON.parse(raw);
     const parsed = CacheDataSchema.safeParse(json);
@@ -49,17 +55,12 @@ export async function loadCache(customPath?: string): Promise<CacheData | null> 
 }
 
 /**
- * Saves cache to disk, creating parent directories if necessary.
+ * Saves cache to disk atomically with 0o600 permissions.
  */
 export async function saveCache(cache: CacheData, customPath?: string): Promise<void> {
   const filePath = getCacheFilePath(customPath);
-  const dir = path.dirname(filePath);
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-
-  const tempPath = `${filePath}.tmp.${Date.now()}`;
   const serialized = JSON.stringify(cache, null, 2);
-  await fs.writeFile(tempPath, serialized, { encoding: "utf-8", mode: 0o600 });
-  await fs.rename(tempPath, filePath);
+  await writeFileAtomicSafe(filePath, serialized, { mode: 0o600, dirMode: 0o700 });
 }
 
 /**
@@ -129,7 +130,6 @@ export function updateCacheWithServers(
  */
 export function getNewServers(cache: CacheData, sinceDate?: string): CacheServerEntry[] {
   if (!sinceDate) {
-    // If no sinceDate provided, return empty
     return [];
   }
   const sinceTime = new Date(sinceDate).getTime();

@@ -1,4 +1,8 @@
-import { PayloadSizeLimitError, readResponseJsonSafe } from "../install/security.js";
+import {
+  isLocalHostname,
+  PayloadSizeLimitError,
+  readResponseJsonSafe,
+} from "../install/security.js";
 import {
   type RegistryListResponse,
   RegistryListResponseSchema,
@@ -44,6 +48,15 @@ export interface ClientOptions {
   fetchFn?: typeof fetch;
 }
 
+function assertSafeRegistryBaseUrl(baseUrl: string): URL {
+  const parsed = new URL(baseUrl);
+  if (parsed.protocol === "https:") return parsed;
+  if (parsed.protocol === "http:" && isLocalHostname(parsed.hostname)) return parsed;
+  throw new RegistryConnectionError(
+    `Refusing non-HTTPS registry base URL "${parsed.origin}". Use https:// or localhost.`
+  );
+}
+
 /**
  * Fetches servers from the official MCP registry with validation and timeout.
  */
@@ -52,6 +65,7 @@ export async function fetchServers(
   clientOptions: ClientOptions = {}
 ): Promise<RegistryListResponse> {
   const baseUrl = clientOptions.baseUrl || process.env.MCP_REGISTRY_BASE_URL || DEFAULT_REGISTRY_BASE_URL;
+  assertSafeRegistryBaseUrl(baseUrl);
   const timeoutMs = clientOptions.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const fetchImpl = clientOptions.fetchFn || globalThis.fetch;
 
@@ -132,6 +146,7 @@ export async function fetchServerDetails(
   clientOptions: ClientOptions = {}
 ): Promise<ServerManifest> {
   const baseUrl = clientOptions.baseUrl || process.env.MCP_REGISTRY_BASE_URL || DEFAULT_REGISTRY_BASE_URL;
+  assertSafeRegistryBaseUrl(baseUrl);
   const timeoutMs = clientOptions.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const fetchImpl = clientOptions.fetchFn || globalThis.fetch;
 

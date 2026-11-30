@@ -1,4 +1,5 @@
 import pc from "picocolors";
+import { redactSecretValue } from "../core/install/security.js";
 import type { SkillManifest } from "../core/skills/types.js";
 import type { ServerManifest } from "../core/types.js";
 
@@ -77,7 +78,7 @@ export function formatServerDetails(manifest: ServerManifest): string {
           }
         } else {
           for (const [k, v] of Object.entries(remote.headers)) {
-            lines.push(`    Header: ${k}=${v}`);
+            lines.push(`    Header: ${k}=${redactSecretValue(v, k)}`);
           }
         }
       }

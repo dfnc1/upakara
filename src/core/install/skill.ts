@@ -1,11 +1,13 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { confirm, isCancel } from "@clack/prompts";
 import pc from "picocolors";
-import { pathExists, readFileSafe } from "../detect/rules.js";
+import { readFileSafe } from "../detect/rules.js";
 import { parseSkillMarkdown } from "../skills/parser.js";
 import type { SkillManifest } from "../skills/types.js";
 import { createConfigBackup } from "./backup.js";
+import { assertSafeRealTarget, writeFileAtomicSafe } from "./fs-safe.js";
 import {
   formatSecurityWarnings,
   inspectSkillContentRisks,
@@ -60,12 +62,15 @@ export async function installSkill(
   const log = options.stdout || console.log;
   const errLog = options.stderr || console.error;
   const scope = options.scope || "project";
-  const baseSkillsDir =
-    options.targetDir || adapter.getSkillsDir(options.workspaceDir || process.cwd(), scope);
+  const workspaceDir = options.workspaceDir || process.cwd();
+  const baseSkillsDir = options.targetDir || adapter.getSkillsDir(workspaceDir, scope);
+  const boundaryDir =
+    scope === "project" ? path.resolve(options.targetDir || workspaceDir) : undefined;
 
   let skillTargetDir: string;
   try {
     skillTargetDir = resolveSafeSkillPath(baseSkillsDir, skill.name);
+    await assertSafeRealTarget(path.join(skillTargetDir, "SKILL.md"), boundaryDir);
   } catch (err: unknown) {
     const msg = err instanceof SkillSecurityError ? err.message : String(err);
     errLog(pc.red(`Security Error: ${msg}`));
@@ -77,7 +82,7 @@ export async function installSkill(
 
   const contentToWrite =
     skill.rawContent ||
-    `---\nname: ${skill.name}\ndescription: ${skill.description}\nversion: ${skill.version || "1.0.0"}\n---\n\n# ${skill.name}\n\n${skill.description}\n`;
+    `---\nname: ${skill.name}\ndescription: ${JSON.stringify(skill.description || "")}\nversion: ${JSON.stringify(skill.version || "1.0.0")}\n---\n\n# ${skill.name}\n\n${skill.description}\n`;
 
   log("");
   log(pc.bold(`Preparing to install skill ${pc.magenta(skill.name)} into ${adapter.displayName}:`));
@@ -127,16 +132,24 @@ export async function installSkill(
     return 0;
   }
 
-  // Create backup if SKILL.md already exists
-  const backup = await createConfigBackup(targetFilePath);
-  if (backup) {
-    log(pc.dim(`Created backup: ${backup.backupPath}`));
+  try {
+    // Create backup if SKILL.md already exists (refuses symlinks)
+    const backup = await createConfigBackup(targetFilePath, { boundaryDir });
+    if (backup) {
+      log(pc.dim(`Created backup: ${backup.backupPath}`));
+    }
+
+    await writeFileAtomicSafe(targetFilePath, contentToWrite, {
+      mode: 0o644,
+      dirMode: 0o755,
+      boundaryDir,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    errLog(pc.red(`Security Error: ${msg}`));
+    process.exitCode = 1;
+    return 1;
   }
-
-  // Create directory
-  await fs.mkdir(skillTargetDir, { recursive: true, mode: 0o755 });
-
-  await fs.writeFile(targetFilePath, contentToWrite, { encoding: "utf-8", mode: 0o644 });
 
   log(pc.green(`✓ Successfully installed skill "${skill.name}" into ${adapter.displayName}!`));
   log(pc.dim(`File location: ${targetFilePath}`));
@@ -162,7 +175,17 @@ async function readSkillsFromDirectory(
 
   const results: InstalledSkillInfo[] = [];
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
+    let isDir = entry.isDirectory();
+    if (!isDir && entry.isSymbolicLink()) {
+      try {
+        const targetStat = await fs.stat(path.join(baseDir, entry.name));
+        isDir = targetStat.isDirectory();
+      } catch {
+        continue;
+      }
+    }
+    if (!isDir) continue;
+
     const skillMdPath = path.join(baseDir, entry.name, "SKILL.md");
     const content = await readFileSafe(skillMdPath);
     if (content === null) continue;
@@ -226,12 +249,15 @@ export async function uninstallSkill(
   const log = options.stdout || console.log;
   const errLog = options.stderr || console.error;
   const scope = options.scope || "project";
-  const baseSkillsDir =
-    options.targetDir || adapter.getSkillsDir(options.workspaceDir || process.cwd(), scope);
+  const workspaceDir = options.workspaceDir || process.cwd();
+  const baseSkillsDir = options.targetDir || adapter.getSkillsDir(workspaceDir, scope);
+  const boundaryDir =
+    scope === "project" ? path.resolve(options.targetDir || workspaceDir) : undefined;
 
   let skillTargetDir: string;
   try {
     skillTargetDir = resolveSafeSkillPath(baseSkillsDir, skillName);
+    await assertSafeRealTarget(path.join(skillTargetDir, "SKILL.md"), boundaryDir);
   } catch (err: unknown) {
     const msg = err instanceof SkillSecurityError ? err.message : String(err);
     errLog(pc.red(`Security Error: ${msg}`));
@@ -240,11 +266,24 @@ export async function uninstallSkill(
   }
 
   const targetFilePath = path.join(skillTargetDir, "SKILL.md");
-  if (!(await pathExists(targetFilePath))) {
+  let mdStat;
+  try {
+    mdStat = await fs.lstat(targetFilePath);
+  } catch {
+    mdStat = null;
+  }
+  if (!mdStat) {
     errLog(
       pc.red(
         `Error: Skill "${skillName}" is not installed in ${adapter.displayName} (${scope}: ${skillTargetDir}).`
       )
+    );
+    process.exitCode = 1;
+    return 1;
+  }
+  if (mdStat.isSymbolicLink()) {
+    errLog(
+      pc.red(`Security Error: Refusing to back up or remove symbolic link "${targetFilePath}".`)
     );
     process.exitCode = 1;
     return 1;
@@ -282,12 +321,14 @@ export async function uninstallSkill(
   }
 
   const date = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
+  const pad = (n: number, len = 2) => String(n).padStart(len, "0");
   const timestamp = `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}_${pad(
     date.getHours()
-  )}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
-  const backupPath = path.join(baseSkillsDir, `${skillName}.${timestamp}.SKILL.md.bak`);
-  await fs.copyFile(targetFilePath, backupPath);
+  )}${pad(date.getMinutes())}${pad(date.getSeconds())}_${pad(date.getMilliseconds(), 3)}`;
+  const suffix = crypto.randomBytes(3).toString("hex");
+  const backupPath = path.join(baseSkillsDir, `${skillName}.${timestamp}.${suffix}.SKILL.md.bak`);
+  const content = await fs.readFile(targetFilePath);
+  await fs.writeFile(backupPath, content, { mode: 0o600, flag: "wx" });
   log(pc.dim(`Created backup: ${backupPath}`));
 
   await fs.rm(skillTargetDir, { recursive: true, force: true });

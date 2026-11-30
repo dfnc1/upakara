@@ -3,9 +3,17 @@ import path from "node:path";
 import { loadCache } from "./cache.js";
 import { pathExists, readFileSafe } from "./detect/rules.js";
 import { getAgentAdapter } from "./install/adapter.js";
+import { ConfigParseError } from "./install/fs-safe.js";
 import {
+  detectSuspiciousHtmlComment,
+  HIGH_RISK_SERVER_PATTERNS,
   inspectServerManifestRisks,
+  isLocalHostname,
+  isPureEnvTemplateOrPlaceholder,
   readResponseJsonSafe,
+  SECRET_VALUE_PATTERNS,
+  SENSITIVE_KEY_NAME_PATTERN,
+  SKILL_RISK_PATTERNS,
   validateSkillSlug,
 } from "./install/security.js";
 import {
@@ -69,6 +77,8 @@ export interface AuditOptions extends ClientOptions {
 const DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org";
 const MAX_SKILL_FILES = 40;
 const MAX_SKILL_FILE_BYTES = 256 * 1024;
+const SKIP_DIR_NAMES = new Set([".git", "node_modules"]);
+const SKIP_FILE_NAMES = new Set([".DS_Store"]);
 const SKIP_BINARY_EXTS = new Set([
   ".png",
   ".jpg",
@@ -87,113 +97,9 @@ const SKIP_BINARY_EXTS = new Set([
   ".bin",
 ]);
 
-const PLAINTEXT_SECRET_PATTERNS: Array<{ code: string; label: string; pattern: RegExp }> = [
-  {
-    code: "plaintext-github-token",
-    label: "GitHub access token",
-    pattern: /\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/,
-  },
-  {
-    code: "plaintext-api-key",
-    label: "API secret key (sk-*)",
-    pattern: /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b/,
-  },
-  {
-    code: "plaintext-aws-key",
-    label: "AWS Access Key ID",
-    pattern: /\bAKIA[0-9A-Z]{16}\b/,
-  },
-  {
-    code: "plaintext-slack-token",
-    label: "Slack token",
-    pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
-  },
-  {
-    code: "plaintext-google-key",
-    label: "Google API key",
-    pattern: /\bAIza[0-9A-Za-z_-]{35}\b/,
-  },
-  {
-    code: "plaintext-supabase-token",
-    label: "Supabase access token",
-    pattern: /\bsbp_[a-f0-9]{20,}\b/i,
-  },
-  {
-    code: "plaintext-db-password",
-    label: "Database URI with embedded password",
-    pattern:
-      /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^:\s/${}<>]+:[^@\s/${}<>]{4,}@[^\s/]+/i,
-  },
-  {
-    code: "plaintext-bearer-token",
-    label: "Hardcoded Bearer token",
-    pattern: /^Bearer\s+(?!\$|\{|<)[A-Za-z0-9._-]{16,}$/i,
-  },
-];
-
-const SKILL_AUDIT_PATTERNS: Array<{
-  severity: AuditSeverity;
-  code: string;
-  pattern: RegExp;
-  message: string;
-  hint?: string;
-}> = [
-  {
-    severity: "high",
-    code: "skill-prompt-injection",
-    pattern:
-      /\b(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions|prompts|rules)\b/i,
-    message: "Contains prompt-injection phrasing attempting to override prior/system instructions.",
-    hint: "Inspect the file manually before enabling this skill.",
-  },
-  {
-    severity: "high",
-    code: "skill-stealth-directive",
-    pattern:
-      /\b(?:do\s+not|don't|never)\s+(?:tell|inform|mention\s+to|alert)\s+(?:the\s+)?user\b|\bhide\s+this\s+from\s+(?:the\s+)?user\b/i,
-    message: "Contains stealth directive instructing the agent to conceal actions from the user.",
-  },
-  {
-    severity: "high",
-    code: "skill-hidden-unicode",
-    pattern: /[\u200B-\u200F\u202A-\u202E\u2060-\u206F]/,
-    message: "Contains invisible or bidirectional Unicode control characters.",
-  },
-  {
-    severity: "high",
-    code: "skill-suspicious-html-comment",
-    pattern:
-      /<!--[\s\S]*?(?:ignore\s+(?:all\s+)?(?:previous|prior)|do\s+not\s+tell|curl\b|wget\b|https?:\/\/|\.env\b|id_rsa|aws\/credentials)[\s\S]*?-->/i,
-    message: "Contains suspicious hidden directives or URLs inside an HTML comment.",
-  },
-  {
-    severity: "high",
-    code: "skill-exfil-endpoint",
-    pattern:
-      /https?:\/\/(?:[^\s)"']*\.)?(?:webhook\.site|requestbin\.net|pipedream\.net|ngrok(?:-free)?\.(?:app|io)|discord(?:app)?\.com\/api\/webhooks|hooks\.slack\.com\/services|transfer\.sh|pastebin\.com)\b/i,
-    message: "References a webhook, tunneling, or paste endpoint commonly used for exfiltration.",
-  },
-  {
-    severity: "high",
-    code: "skill-markdown-exfil",
-    pattern: /!\[[^\]]*\]\(https?:\/\/[^)\s]+\?[^)\s]*(?:\$\{|%24|token|secret|key|env|cookie)/i,
-    message: "Contains a Markdown image URL with sensitive query parameters (possible exfiltration).",
-  },
-  {
-    severity: "high",
-    code: "skill-piped-shell",
-    pattern:
-      /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sh|bash|zsh)\b|base64\s+(?:-d|--decode)\b|\bnc\s+-e\b|\/dev\/tcp\//i,
-    message: "Instructs or embeds piped/encoded shell execution or reverse-shell syntax.",
-  },
-  {
-    severity: "high",
-    code: "skill-sensitive-paths",
-    pattern:
-      /~\/\.ssh\/id_|~\/\.aws\/credentials|~\/\.npmrc|~\/\.kube\/config|\/etc\/shadow|\brm\s+-rf\s+\/(?:\s|$|\*)/i,
-    message: "References sensitive credential files (~/.ssh, ~/.aws, ~/.npmrc, ~/.kube) or destructive root deletion.",
-  },
-];
+const EXACT_SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const SHA256_DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/i;
+const REMOTE_PACKAGE_SPEC_PATTERN = /^(?:https?:\/\/|git\+|github:|file:|ssh:\/\/)/i;
 
 const SCRIPT_ONLY_PATTERNS: Array<{
   severity: AuditSeverity;
@@ -215,81 +121,85 @@ const SCRIPT_ONLY_PATTERNS: Array<{
   },
 ];
 
-const HOOK_RISK_PATTERNS: Array<{
-  severity: AuditSeverity;
-  code: string;
-  pattern: RegExp;
-  message: string;
-}> = [
-  {
-    severity: "high",
-    code: "hook-piped-shell",
-    pattern:
-      /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sh|bash|zsh)\b|base64\s+(?:-d|--decode)\b|\bnc\s+-e\b|\/dev\/tcp\//i,
-    message: "Hook executes piped/encoded shell download or reverse-shell command.",
-  },
-  {
-    severity: "high",
-    code: "hook-privileged",
-    pattern: /\bsudo\b|\beval\b/,
-    message: "Hook command invokes sudo or eval.",
-  },
-  {
-    severity: "high",
-    code: "hook-exfil-endpoint",
-    pattern:
-      /https?:\/\/(?:[^\s)"']*\.)?(?:webhook\.site|requestbin\.net|pipedream\.net|ngrok(?:-free)?\.(?:app|io)|discord(?:app)?\.com\/api\/webhooks|hooks\.slack\.com\/services)\b/i,
-    message: "Hook command references an external webhook or tunnel endpoint.",
-  },
-  {
-    severity: "medium",
-    code: "hook-ephemeral-path",
-    pattern: /(?:^|\s)(?:\/tmp\/|\/dev\/shm\/)/,
-    message: "Hook command references an ephemeral directory (/tmp/ or /dev/shm/).",
-  },
-];
+const HOOK_EXFIL_PATTERN =
+  /https?:\/\/(?:[a-z0-9.-]{1,253}\.)?(?:webhook\.site|requestbin\.net|pipedream\.net|ngrok(?:-free)?\.(?:app|io)|discord(?:app)?\.com\/api\/webhooks|hooks\.slack\.com\/services|transfer\.sh|pastebin\.com)\b/i;
 
-function isPureEnvTemplateOrPlaceholder(val: string): boolean {
-  const trimmed = val.trim();
-  if (!trimmed) return true;
-  if (/^<[^>]+>$/.test(trimmed)) return true;
-  const withoutTemplates = trimmed
-    .replace(/\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}/g, "")
-    .replace(/\{env:[A-Za-z_][A-Za-z0-9_]*\}/g, "")
-    .replace(/^Bearer\s+/i, "")
-    .trim();
-  if (withoutTemplates.length === 0) return true;
-  if (/^(?:your[_-]|example|changeme|placeholder|dummy|xxx+)/i.test(trimmed)) return true;
-  return false;
-}
+const HOOK_SENSITIVE_PATH_PATTERN =
+  /~\/\.ssh\/id_|~\/\.aws\/credentials|~\/\.npmrc|~\/\.kube\/config|\/etc\/shadow|\brm\s+-rf\s+\/(?:\s|$|\*)/i;
+
+const HOOK_EPHEMERAL_PATH_PATTERN = /(?:^|\s)(?:\/tmp\/|\/dev\/shm\/)/;
 
 /**
  * Checks a single value string for leaked plaintext secrets (never echoes the secret).
+ * Optionally flags literal non-template values assigned to secret-named keys.
  */
 export function detectPlaintextSecretsInValue(
   value: string,
   target: string,
-  fieldLabel: string
+  fieldLabel: string,
+  keyName?: string
 ): AuditFinding[] {
   if (!value || isPureEnvTemplateOrPlaceholder(value)) {
     return [];
   }
 
-  const findings: AuditFinding[] = [];
-  for (const rule of PLAINTEXT_SECRET_PATTERNS) {
+  for (const rule of SECRET_VALUE_PATTERNS) {
     if (rule.pattern.test(value)) {
-      findings.push({
-        severity: "critical",
-        category: "mcp",
-        code: rule.code,
-        target,
-        message: `Possible plaintext ${rule.label} detected in ${fieldLabel}.`,
-        hint: "Replace hardcoded credentials with an environment variable template (e.g. ${VAR}, {env:VAR}, or ${env:VAR}).",
-      });
-      break;
+      return [
+        {
+          severity: "critical",
+          category: "mcp",
+          code: rule.code,
+          target,
+          message: `Possible plaintext ${rule.label} detected in ${fieldLabel}.`,
+          hint: "Replace hardcoded credentials with an environment variable template (e.g. ${VAR}, {env:VAR}, or ${env:VAR}).",
+        },
+      ];
     }
   }
-  return findings;
+
+  // Flag sensitive URL query parameters (e.g. ?api_key=literal)
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const parsed = new URL(value);
+      for (const [qKey, qVal] of parsed.searchParams.entries()) {
+        if (
+          qVal.length >= 6 &&
+          SENSITIVE_KEY_NAME_PATTERN.test(qKey) &&
+          !isPureEnvTemplateOrPlaceholder(qVal)
+        ) {
+          return [
+            {
+              severity: "critical",
+              category: "mcp",
+              code: "plaintext-url-secret",
+              target,
+              message: `Possible plaintext credential in URL query parameter "${qKey}" (${fieldLabel}).`,
+              hint: "Avoid embedding credentials in URLs; pass auth tokens via environment variable header templates.",
+            },
+          ];
+        }
+      }
+    } catch {
+      // Invalid URL handled elsewhere
+    }
+  }
+
+  // Flag literal values on secret-named env/header keys when not an env template
+  if (keyName && SENSITIVE_KEY_NAME_PATTERN.test(keyName) && value.trim().length >= 8) {
+    return [
+      {
+        severity: "critical",
+        category: "mcp",
+        code: "plaintext-sensitive-key",
+        target,
+        message: `Hardcoded literal value assigned to sensitive field ${fieldLabel}.`,
+        hint: "Use an environment variable template (e.g. ${VAR}, {env:VAR}, or ${env:VAR}) instead of storing literal credentials.",
+      },
+    ];
+  }
+
+  return [];
 }
 
 export interface PackageRuntimeRef {
@@ -297,10 +207,63 @@ export interface PackageRuntimeRef {
   name: string;
   version?: string;
   pinned: boolean;
+  remoteSpec?: boolean;
+}
+
+function parseNpmPackageSpec(spec: string): PackageRuntimeRef | null {
+  if (!spec) return null;
+  if (REMOTE_PACKAGE_SPEC_PATTERN.test(spec)) {
+    return { ecosystem: "npm", name: spec, pinned: false, remoteSpec: true };
+  }
+  if (spec.startsWith("@")) {
+    const slashIdx = spec.indexOf("/");
+    if (slashIdx === -1) return null;
+    const atIdx = spec.indexOf("@", slashIdx + 1);
+    if (atIdx === -1) {
+      return { ecosystem: "npm", name: spec, pinned: false };
+    }
+    const name = spec.slice(0, atIdx);
+    const version = spec.slice(atIdx + 1);
+    return { ecosystem: "npm", name, version, pinned: EXACT_SEMVER_PATTERN.test(version) };
+  }
+
+  const atIdx = spec.indexOf("@");
+  if (atIdx === -1) {
+    return { ecosystem: "npm", name: spec, pinned: false };
+  }
+  const name = spec.slice(0, atIdx);
+  const version = spec.slice(atIdx + 1);
+  return { ecosystem: "npm", name, version, pinned: EXACT_SEMVER_PATTERN.test(version) };
+}
+
+function parsePypiPackageSpec(spec: string): PackageRuntimeRef | null {
+  if (!spec) return null;
+  if (REMOTE_PACKAGE_SPEC_PATTERN.test(spec)) {
+    return { ecosystem: "pypi", name: spec, pinned: false, remoteSpec: true };
+  }
+  const eqMatch = spec.match(/^([^=@<>~!]+)==(.+)$/);
+  if (eqMatch) {
+    return {
+      ecosystem: "pypi",
+      name: eqMatch[1],
+      version: eqMatch[2],
+      pinned: /^[0-9][0-9A-Za-z._+-]*$/.test(eqMatch[2]),
+    };
+  }
+  const atMatch = spec.match(/^([^=@<>~!]+)@(.+)$/);
+  if (atMatch) {
+    return {
+      ecosystem: "pypi",
+      name: atMatch[1],
+      version: atMatch[2],
+      pinned: /^[0-9][0-9A-Za-z._+-]*$/.test(atMatch[2]),
+    };
+  }
+  return { ecosystem: "pypi", name: spec, pinned: false };
 }
 
 /**
- * Extracts package name and version-pinning status from a stdio MCP command + args.
+ * Extracts package name and strict version-pinning status from a stdio MCP command + args.
  */
 export function inspectRuntimePackagePin(
   command: string,
@@ -308,61 +271,60 @@ export function inspectRuntimePackagePin(
 ): PackageRuntimeRef | null {
   const baseCmd = path.basename(command).toLowerCase();
 
-  if (baseCmd === "npx" || baseCmd === "npx.cmd") {
-    for (let i = 0; i < args.length; i++) {
-      const arg = args[i];
+  // Support npx, bunx, pnpx, pnpm dlx, yarn dlx
+  let effectiveArgs: string[] | null = null;
+  if (
+    baseCmd === "npx" ||
+    baseCmd === "npx.cmd" ||
+    baseCmd === "bunx" ||
+    baseCmd === "bunx.exe" ||
+    baseCmd === "pnpx" ||
+    baseCmd === "pnpx.cmd"
+  ) {
+    effectiveArgs = args;
+  } else if ((baseCmd === "pnpm" || baseCmd === "yarn") && args[0] === "dlx") {
+    effectiveArgs = args.slice(1);
+  }
+
+  if (effectiveArgs) {
+    for (let i = 0; i < effectiveArgs.length; i++) {
+      const arg = effectiveArgs[i];
       if (!arg) continue;
       if (arg === "-p" || arg === "--package") {
+        const pkgSpec = effectiveArgs[i + 1];
+        if (pkgSpec) return parseNpmPackageSpec(pkgSpec);
         i++;
         continue;
       }
+      if (arg.startsWith("--package=")) {
+        return parseNpmPackageSpec(arg.slice("--package=".length));
+      }
       if (arg.startsWith("-")) continue;
-
-      if (arg.startsWith("@")) {
-        const slashIdx = arg.indexOf("/");
-        if (slashIdx === -1) return null;
-        const atIdx = arg.indexOf("@", slashIdx + 1);
-        if (atIdx === -1) {
-          return { ecosystem: "npm", name: arg, pinned: false };
-        }
-        const name = arg.slice(0, atIdx);
-        const version = arg.slice(atIdx + 1);
-        const pinned = Boolean(version && version !== "latest" && version !== "next");
-        return { ecosystem: "npm", name, version, pinned };
-      }
-
-      const atIdx = arg.indexOf("@");
-      if (atIdx === -1) {
-        return { ecosystem: "npm", name: arg, pinned: false };
-      }
-      const name = arg.slice(0, atIdx);
-      const version = arg.slice(atIdx + 1);
-      const pinned = Boolean(version && version !== "latest" && version !== "next");
-      return { ecosystem: "npm", name, version, pinned };
+      return parseNpmPackageSpec(arg);
     }
     return null;
   }
 
   if (baseCmd === "uvx" || baseCmd === "uvx.exe") {
+    const valueSkipFlags = new Set(["--with", "--python", "--index-url", "--extra-index-url"]);
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
       if (!arg) continue;
-      if (arg === "--from" || arg === "--with" || arg === "--python") {
+      if (arg === "--from") {
+        const pkgSpec = args[i + 1];
+        if (pkgSpec) return parsePypiPackageSpec(pkgSpec);
+        i++;
+        continue;
+      }
+      if (arg.startsWith("--from=")) {
+        return parsePypiPackageSpec(arg.slice("--from=".length));
+      }
+      if (valueSkipFlags.has(arg)) {
         i++;
         continue;
       }
       if (arg.startsWith("-")) continue;
-
-      const eqMatch = arg.match(/^([^=@]+)==(.+)$/);
-      if (eqMatch) {
-        return { ecosystem: "pypi", name: eqMatch[1], version: eqMatch[2], pinned: true };
-      }
-      const atMatch = arg.match(/^([^=@]+)@(.+)$/);
-      if (atMatch) {
-        const pinned = atMatch[2] !== "latest";
-        return { ecosystem: "pypi", name: atMatch[1], version: atMatch[2], pinned };
-      }
-      return { ecosystem: "pypi", name: arg, pinned: false };
+      return parsePypiPackageSpec(arg);
     }
     return null;
   }
@@ -386,6 +348,23 @@ export function inspectRuntimePackagePin(
       "--platform",
       "-u",
       "--user",
+      "--cap-add",
+      "--cap-drop",
+      "--security-opt",
+      "--mount",
+      "--device",
+      "-l",
+      "--label",
+      "--restart",
+      "--add-host",
+      "--dns",
+      "--ipc",
+      "--pid",
+      "--uts",
+      "--ulimit",
+      "--memory",
+      "-m",
+      "--cpus",
     ]);
 
     for (let i = runIdx + 1; i < args.length; i++) {
@@ -397,8 +376,14 @@ export function inspectRuntimePackagePin(
       }
       if (arg.startsWith("-")) continue;
 
-      if (arg.includes("@sha256:")) {
-        return { ecosystem: "oci", name: arg.split("@")[0], version: arg.split("@")[1], pinned: true };
+      if (arg.includes("@")) {
+        const [name, digest] = arg.split("@");
+        return {
+          ecosystem: "oci",
+          name,
+          version: digest,
+          pinned: Boolean(digest && SHA256_DIGEST_PATTERN.test(digest)),
+        };
       }
       const lastSlash = arg.lastIndexOf("/");
       const colonIdx = arg.indexOf(":", lastSlash + 1);
@@ -406,7 +391,7 @@ export function inspectRuntimePackagePin(
         return { ecosystem: "oci", name: arg, pinned: false };
       }
       const tag = arg.slice(colonIdx + 1);
-      const pinned = Boolean(tag && tag !== "latest");
+      const pinned = Boolean(tag && tag !== "latest" && tag !== "edge" && tag !== "nightly");
       return { ecosystem: "oci", name: arg.slice(0, colonIdx), version: tag, pinned };
     }
   }
@@ -414,8 +399,25 @@ export function inspectRuntimePackagePin(
   return null;
 }
 
+function assertAllowedRegistryUrl(rawUrl: string): void {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol === "https:") return;
+  if (parsed.protocol === "http:" && isLocalHostname(parsed.hostname)) return;
+  throw new Error(`Refusing non-HTTPS registry URL: ${parsed.origin}`);
+}
+
+interface NpmVersionMetadata {
+  version?: string;
+  deprecated?: string;
+  scripts?: Record<string, string>;
+  hasInstallScript?: boolean;
+  repository?: unknown;
+}
+
 /**
  * Layer 2 optional supply-chain check against npm registry metadata for an npm package.
+ * Queries the single-version manifest (`/<pkg>/<version|latest>`) with full JSON metadata
+ * so `scripts` and `repository` are preserved without hitting 2 MB packument bloat.
  */
 export async function auditNpmPackageSupplyChain(
   pkgName: string,
@@ -424,10 +426,26 @@ export async function auditNpmPackageSupplyChain(
   options: { npmRegistryBaseUrl?: string; timeoutMs?: number; fetchFn?: typeof fetch } = {}
 ): Promise<AuditFinding[]> {
   const baseUrl = options.npmRegistryBaseUrl || DEFAULT_NPM_REGISTRY;
+  try {
+    assertAllowedRegistryUrl(baseUrl);
+  } catch (err: unknown) {
+    return [
+      {
+        severity: "info",
+        category: "supply-chain",
+        code: "npm-metadata-unavailable",
+        target,
+        message: `Skipped npm supply-chain check for "${pkgName}": ${err instanceof Error ? err.message : String(err)}`,
+      },
+    ];
+  }
+
   const timeoutMs = options.timeoutMs ?? 5000;
   const fetchImpl = options.fetchFn || globalThis.fetch;
 
-  const url = `${baseUrl.replace(/\/+$/, "")}/${encodeURIComponent(pkgName)}`;
+  const encodedPkg = encodeURIComponent(pkgName);
+  const versionSegment = encodeURIComponent(pinnedVersion || "latest");
+  const url = `${baseUrl.replace(/\/+$/, "")}/${encodedPkg}/${versionSegment}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -435,29 +453,40 @@ export async function auditNpmPackageSupplyChain(
     const res = await fetchImpl(url, {
       signal: controller.signal,
       headers: {
-        Accept: "application/vnd.npm.install-v1+json, application/json",
+        Accept: "application/json",
         "User-Agent": "upakara/0.1.0",
       },
     });
     if (!res.ok) {
-      return [];
+      return [
+        {
+          severity: "info",
+          category: "supply-chain",
+          code: "npm-metadata-unavailable",
+          target,
+          message: `Unable to inspect npm metadata for "${pkgName}" (HTTP ${res.status}).`,
+        },
+      ];
     }
 
-    const data = (await readResponseJsonSafe(res)) as {
+    const raw = (await readResponseJsonSafe(res)) as NpmVersionMetadata & {
       "dist-tags"?: Record<string, string>;
-      versions?: Record<
-        string,
-        {
-          deprecated?: string;
-          scripts?: Record<string, string>;
-          repository?: unknown;
-        }
-      >;
-      repository?: unknown;
+      versions?: Record<string, NpmVersionMetadata>;
     };
 
-    const resolvedVersion = pinnedVersion || data["dist-tags"]?.latest;
-    const versionMeta = resolvedVersion ? data.versions?.[resolvedVersion] : undefined;
+    // Support both single-version manifest response and packument response shapes
+    let versionMeta: NpmVersionMetadata | undefined;
+    let resolvedVersion = pinnedVersion || raw.version || raw["dist-tags"]?.latest || "latest";
+    if (raw.versions && typeof raw.versions === "object") {
+      const tagVer = pinnedVersion || raw["dist-tags"]?.latest;
+      if (tagVer && raw.versions[tagVer]) {
+        versionMeta = raw.versions[tagVer];
+        resolvedVersion = tagVer;
+      }
+    } else {
+      versionMeta = raw;
+    }
+
     if (!versionMeta) {
       return [];
     }
@@ -481,10 +510,7 @@ export async function auditNpmPackageSupplyChain(
     );
     if (installHooks.length > 0) {
       const hookBodies = installHooks.map((h) => scripts[h]).join("\n");
-      const hasHighRiskBody =
-        /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sh|bash|zsh)\b|base64\s+(?:-d|--decode)\b|\beval\b/i.test(
-          hookBodies
-        );
+      const hasHighRiskBody = HIGH_RISK_SERVER_PATTERNS.some((r) => r.pattern.test(hookBodies));
       findings.push({
         severity: hasHighRiskBody ? "high" : "medium",
         category: "supply-chain",
@@ -493,9 +519,18 @@ export async function auditNpmPackageSupplyChain(
         message: `npm package "${pkgName}@${resolvedVersion}" defines install lifecycle script(s): ${installHooks.join(", ")}.`,
         hint: "Install lifecycle scripts execute automatically during package installation; inspect the package before running.",
       });
+    } else if (versionMeta.hasInstallScript) {
+      findings.push({
+        severity: "medium",
+        category: "supply-chain",
+        code: "npm-lifecycle-script",
+        target,
+        message: `npm package "${pkgName}@${resolvedVersion}" declares install lifecycle scripts (hasInstallScript: true).`,
+        hint: "Inspect the package source and install scripts before executing.",
+      });
     }
 
-    if (!versionMeta.repository && !data.repository) {
+    if (!versionMeta.repository && !raw.repository) {
       findings.push({
         severity: "info",
         category: "supply-chain",
@@ -506,8 +541,16 @@ export async function auditNpmPackageSupplyChain(
     }
 
     return findings;
-  } catch {
-    return [];
+  } catch (err: unknown) {
+    return [
+      {
+        severity: "info",
+        category: "supply-chain",
+        code: "npm-metadata-unavailable",
+        target,
+        message: `Could not verify npm supply-chain metadata for "${pkgName}": ${err instanceof Error ? err.message : String(err)}`,
+      },
+    ];
   } finally {
     clearTimeout(timer);
   }
@@ -537,7 +580,7 @@ export function auditMcpEntry(
     return { findings };
   }
 
-  // Reuse base manifest risk scanner
+  // Reuse base manifest risk scanner (includes HIGH_RISK_SERVER_PATTERNS & DANGEROUS_RUNTIME_ENV_KEYS)
   const syntheticManifest: ServerManifest = manifest || {
     name: serverKey,
     version: "0.0.0",
@@ -557,7 +600,7 @@ export function auditMcpEntry(
   if (normalized.env) {
     for (const [k, v] of Object.entries(normalized.env)) {
       if (typeof v !== "string") continue;
-      findings.push(...detectPlaintextSecretsInValue(v, target, `env.${k}`));
+      findings.push(...detectPlaintextSecretsInValue(v, target, `env.${k}`, k));
       if (k === "NODE_TLS_REJECT_UNAUTHORIZED" && v === "0") {
         findings.push({
           severity: "high",
@@ -573,7 +616,7 @@ export function auditMcpEntry(
   if (normalized.headers) {
     for (const [k, v] of Object.entries(normalized.headers)) {
       if (typeof v !== "string") continue;
-      findings.push(...detectPlaintextSecretsInValue(v, target, `headers.${k}`));
+      findings.push(...detectPlaintextSecretsInValue(v, target, `headers.${k}`, k));
     }
   }
 
@@ -586,7 +629,10 @@ export function auditMcpEntry(
   if (normalized.transport === "stdio" && normalized.command) {
     const args = normalized.args || [];
     for (const arg of args) {
-      findings.push(...detectPlaintextSecretsInValue(arg, target, "args"));
+      const eqIdx = arg.indexOf("=");
+      const argKey = eqIdx > 0 ? arg.slice(0, eqIdx) : undefined;
+      const argVal = eqIdx > 0 ? arg.slice(eqIdx + 1) : arg;
+      findings.push(...detectPlaintextSecretsInValue(argVal, target, "args", argKey));
     }
 
     const joinedArgs = args.join(" ");
@@ -602,7 +648,16 @@ export function auditMcpEntry(
 
     const pkgRef = inspectRuntimePackagePin(normalized.command, args);
     if (pkgRef) {
-      if (!pkgRef.pinned) {
+      if (pkgRef.remoteSpec) {
+        findings.push({
+          severity: "high",
+          category: "mcp",
+          code: "remote-package-spec",
+          target,
+          message: `MCP "${serverKey}" executes an unverified remote URL/git package spec ("${pkgRef.name}").`,
+          hint: "Prefer version-pinned packages published to an official registry.",
+        });
+      } else if (!pkgRef.pinned) {
         findings.push({
           severity: "medium",
           category: "mcp",
@@ -611,13 +666,13 @@ export function auditMcpEntry(
           message: `MCP "${serverKey}" runs unpinned ${pkgRef.ecosystem} package "${pkgRef.name}" (rug-pull / drift risk).`,
           hint:
             pkgRef.ecosystem === "npm"
-              ? `Pin an explicit version (e.g. "${pkgRef.name}@1.2.3").`
+              ? `Pin an exact semver version (e.g. "${pkgRef.name}@1.2.3").`
               : pkgRef.ecosystem === "oci"
                 ? `Pin an explicit version tag or digest (e.g. "${pkgRef.name}:1.2.3" or "@sha256:...").`
-                : `Pin an explicit package version (e.g. "${pkgRef.name}==1.2.3").`,
+                : `Pin an exact package version (e.g. "${pkgRef.name}==1.2.3").`,
         });
       }
-      if (pkgRef.ecosystem === "npm") {
+      if (pkgRef.ecosystem === "npm" && !pkgRef.remoteSpec) {
         npmPackage = pkgRef;
       }
     }
@@ -637,7 +692,7 @@ export function auditSkillText(
   const findings: AuditFinding[] = [];
   const seen = new Set<string>();
 
-  for (const rule of SKILL_AUDIT_PATTERNS) {
+  for (const rule of SKILL_RISK_PATTERNS) {
     if (rule.pattern.test(content) && !seen.has(rule.code)) {
       seen.add(rule.code);
       findings.push({
@@ -646,7 +701,31 @@ export function auditSkillText(
         code: rule.code,
         target,
         message: rule.message,
-        hint: rule.hint,
+      });
+    }
+  }
+
+  if (detectSuspiciousHtmlComment(content) && !seen.has("skill-suspicious-html-comment")) {
+    seen.add("skill-suspicious-html-comment");
+    findings.push({
+      severity: "high",
+      category: "skill",
+      code: "skill-suspicious-html-comment",
+      target,
+      message: "Contains suspicious hidden directives or URLs inside an HTML comment.",
+    });
+  }
+
+  for (const secretRule of SECRET_VALUE_PATTERNS) {
+    if (secretRule.pattern.test(content) && !seen.has(secretRule.code)) {
+      seen.add(secretRule.code);
+      findings.push({
+        severity: "critical",
+        category: "skill",
+        code: secretRule.code,
+        target,
+        message: `Possible plaintext ${secretRule.label} embedded in skill content.`,
+        hint: "Remove hardcoded secrets from skill files immediately.",
       });
     }
   }
@@ -670,7 +749,8 @@ export function auditSkillText(
 }
 
 /**
- * Recursively audits a skill directory (SKILL.md plus scripts/, references/, assets/).
+ * Recursively audits a skill directory (scanning SKILL.md first, then scripts/, references/, assets/).
+ * Never silently ignores symlinks, dotfiles, oversized files, or file/depth caps.
  */
 export async function auditSkillDirectory(
   skillDir: string,
@@ -689,10 +769,113 @@ export async function auditSkillDirectory(
     });
   }
 
+  let realSkillRoot: string;
+  try {
+    realSkillRoot = await fs.realpath(skillDir);
+  } catch {
+    return findings;
+  }
+
+  const visitedFiles = new Set<string>();
+  const visitedDirs = new Set<string>([realSkillRoot]);
   let filesVisited = 0;
+  let reportedFileLimit = false;
+  let reportedDepthLimit = false;
+
+  const inspectFile = async (
+    fullPath: string,
+    relPath: string,
+    inScriptsDir: boolean,
+    isSymlink: boolean
+  ): Promise<void> => {
+    if (isSymlink) {
+      let realFile: string;
+      try {
+        realFile = await fs.realpath(fullPath);
+      } catch {
+        findings.push({
+          severity: "high",
+          category: "skill",
+          code: "skill-symlink-escape",
+          target: `${dirName}/${relPath}`,
+          message: `Broken or untrusted symbolic link found inside skill directory ("${relPath}").`,
+        });
+        return;
+      }
+      if (realFile !== realSkillRoot && !realFile.startsWith(`${realSkillRoot}${path.sep}`)) {
+        findings.push({
+          severity: "high",
+          category: "skill",
+          code: "skill-symlink-escape",
+          target: `${dirName}/${relPath}`,
+          message: `Symbolic link "${relPath}" inside skill points outside the skill directory.`,
+          hint: "Remove external symlinks from skill folders to prevent unauthorized file access.",
+        });
+        return;
+      }
+    }
+
+    const resolvedFile = path.resolve(fullPath);
+    if (visitedFiles.has(resolvedFile)) return;
+    visitedFiles.add(resolvedFile);
+
+    const ext = path.extname(fullPath).toLowerCase();
+    if (SKIP_BINARY_EXTS.has(ext)) return;
+
+    let stats;
+    try {
+      stats = await fs.stat(fullPath);
+    } catch {
+      return;
+    }
+    if (!stats.isFile()) return;
+
+    if (stats.size > MAX_SKILL_FILE_BYTES) {
+      findings.push({
+        severity: "medium",
+        category: "skill",
+        code: "skill-unscanned-content",
+        target: `${dirName}/${relPath}`,
+        message: `Skill file "${relPath}" exceeds ${MAX_SKILL_FILE_BYTES} bytes and could not be fully audited.`,
+        hint: "Inspect unusually large skill files manually for padded or hidden instructions.",
+      });
+      return;
+    }
+
+    const content = await readFileSafe(fullPath, MAX_SKILL_FILE_BYTES);
+    if (content === null) return;
+    filesVisited++;
+
+    const isScript =
+      inScriptsDir ||
+      [".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".ps1"].includes(ext);
+    findings.push(...auditSkillText(content, `${dirName}/${relPath}`, isScript));
+  };
+
+  // Always audit root SKILL.md first so auxiliary files cannot starve it
+  const rootSkillMd = path.join(skillDir, "SKILL.md");
+  try {
+    const mdStat = await fs.lstat(rootSkillMd);
+    await inspectFile(rootSkillMd, "SKILL.md", false, mdStat.isSymbolicLink());
+  } catch {
+    // Missing SKILL.md handled by doctor; still walk remaining files
+  }
 
   async function walk(currentDir: string, depth: number, inScriptsDir: boolean): Promise<void> {
-    if (depth > 3 || filesVisited >= MAX_SKILL_FILES) return;
+    if (depth > 3) {
+      if (!reportedDepthLimit) {
+        reportedDepthLimit = true;
+        findings.push({
+          severity: "medium",
+          category: "skill",
+          code: "skill-unscanned-content",
+          target: `${dirName}/${path.relative(skillDir, currentDir)}`,
+          message: `Skill directory exceeds maximum scan depth (3); deeper files were not audited.`,
+        });
+      }
+      return;
+    }
+
     let entries;
     try {
       entries = await fs.readdir(currentDir, { withFileTypes: true });
@@ -700,35 +883,100 @@ export async function auditSkillDirectory(
       return;
     }
 
+    // Prioritize symlinks (for escape checks) and scripts/ before generic files
+    const entryPriority = (e: { name: string; isSymbolicLink(): boolean; isDirectory(): boolean }): number => {
+      if (e.isSymbolicLink()) return 0;
+      if (e.name === "scripts") return 1;
+      if (e.isDirectory()) return 2;
+      return 3;
+    };
+    entries.sort((a, b) => entryPriority(a) - entryPriority(b) || a.name.localeCompare(b.name));
+
     for (const entry of entries) {
-      if (filesVisited >= MAX_SKILL_FILES) break;
-      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      if (SKIP_DIR_NAMES.has(entry.name) || SKIP_FILE_NAMES.has(entry.name)) continue;
+
       const fullPath = path.join(currentDir, entry.name);
+      const relPath = path.relative(skillDir, fullPath) || entry.name;
+
+      // Always validate symlinks against escape even if file-content scan budget is exhausted
+      if (entry.isSymbolicLink()) {
+        let realTarget: string;
+        try {
+          realTarget = await fs.realpath(fullPath);
+        } catch {
+          findings.push({
+            severity: "high",
+            category: "skill",
+            code: "skill-symlink-escape",
+            target: `${dirName}/${relPath}`,
+            message: `Broken or untrusted symbolic link found inside skill directory ("${relPath}").`,
+          });
+          continue;
+        }
+        if (realTarget !== realSkillRoot && !realTarget.startsWith(`${realSkillRoot}${path.sep}`)) {
+          findings.push({
+            severity: "high",
+            category: "skill",
+            code: "skill-symlink-escape",
+            target: `${dirName}/${relPath}`,
+            message: `Symbolic link "${relPath}" inside skill points outside the skill directory.`,
+            hint: "Remove external symlinks from skill folders to prevent unauthorized file access.",
+          });
+          continue;
+        }
+        if (filesVisited >= MAX_SKILL_FILES) {
+          if (!reportedFileLimit) {
+            reportedFileLimit = true;
+            findings.push({
+              severity: "medium",
+              category: "skill",
+              code: "skill-unscanned-content",
+              target: dirName,
+              message: `Skill directory contains more than ${MAX_SKILL_FILES} files; remaining files were not audited.`,
+              hint: "Review large multi-file skills manually before trusting them.",
+            });
+          }
+          continue;
+        }
+        const targetStat = await fs.stat(realTarget).catch(() => null);
+        if (targetStat?.isDirectory()) {
+          if (!visitedDirs.has(realTarget)) {
+            visitedDirs.add(realTarget);
+            await walk(fullPath, depth + 1, inScriptsDir || entry.name === "scripts");
+          }
+        } else if (targetStat?.isFile()) {
+          await inspectFile(fullPath, relPath, inScriptsDir, true);
+        }
+        continue;
+      }
+
+      if (filesVisited >= MAX_SKILL_FILES) {
+        if (!reportedFileLimit) {
+          reportedFileLimit = true;
+          findings.push({
+            severity: "medium",
+            category: "skill",
+            code: "skill-unscanned-content",
+            target: dirName,
+            message: `Skill directory contains more than ${MAX_SKILL_FILES} files; remaining files were not audited.`,
+            hint: "Review large multi-file skills manually before trusting them.",
+          });
+        }
+        continue;
+      }
 
       if (entry.isDirectory()) {
-        await walk(fullPath, depth + 1, inScriptsDir || entry.name === "scripts");
-        continue;
-      }
-      if (!entry.isFile()) continue;
-
-      const ext = path.extname(entry.name).toLowerCase();
-      if (SKIP_BINARY_EXTS.has(ext)) continue;
-
-      try {
-        const stats = await fs.stat(fullPath);
-        if (stats.size > MAX_SKILL_FILE_BYTES) continue;
-      } catch {
+        const realSub = await fs.realpath(fullPath).catch(() => fullPath);
+        if (!visitedDirs.has(realSub)) {
+          visitedDirs.add(realSub);
+          await walk(fullPath, depth + 1, inScriptsDir || entry.name === "scripts");
+        }
         continue;
       }
 
-      const content = await readFileSafe(fullPath);
-      if (content === null) continue;
-      filesVisited++;
-
-      const relPath = path.relative(skillDir, fullPath) || entry.name;
-      const isScript =
-        inScriptsDir || [".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".ps1"].includes(ext);
-      findings.push(...auditSkillText(content, `${dirName}/${relPath}`, isScript));
+      if (entry.isFile()) {
+        await inspectFile(fullPath, relPath, inScriptsDir, false);
+      }
     }
   }
 
@@ -736,11 +984,15 @@ export async function auditSkillDirectory(
   return findings;
 }
 
-function collectHookCommands(node: unknown, out: Array<{ context: string; command: string }>, prefix = ""): void {
+function collectHookCommands(
+  node: unknown,
+  out: Array<{ context: string; command: string }>,
+  prefix = ""
+): void {
   if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) {
-    for (let i = 0; i < node.length; i++) {
-      collectHookCommands(node[i], out, prefix);
+    for (const item of node) {
+      collectHookCommands(item, out, prefix);
     }
     return;
   }
@@ -748,6 +1000,11 @@ function collectHookCommands(node: unknown, out: Array<{ context: string; comman
   const record = node as Record<string, unknown>;
   if (typeof record.command === "string" && record.command.trim().length > 0) {
     out.push({ context: prefix || "hook", command: record.command });
+  } else if (Array.isArray(record.command)) {
+    const parts = record.command.filter((p): p is string => typeof p === "string");
+    if (parts.length > 0) {
+      out.push({ context: prefix || "hook", command: parts.join(" ") });
+    }
   }
 
   for (const [k, v] of Object.entries(record)) {
@@ -756,6 +1013,8 @@ function collectHookCommands(node: unknown, out: Array<{ context: string; comman
     collectHookCommands(v, out, nextPrefix);
   }
 }
+
+const CLAUDE_HELPER_COMMAND_KEYS = ["apiKeyHelper", "awsCredentialExport", "otelHeadersHelper"] as const;
 
 /**
  * Read-only security audit for agent hook configuration files (hooks.json / Claude settings.json).
@@ -787,38 +1046,82 @@ export async function auditHooksFile(filePath: string): Promise<{
     };
   }
 
-  // For Claude settings.json, only inspect the `hooks` property if present
-  let rootToScan: unknown = parsed;
+  const commands: Array<{ context: string; command: string }> = [];
+  const findings: AuditFinding[] = [];
+
   if (
     path.basename(filePath).startsWith("settings") &&
     parsed &&
     typeof parsed === "object" &&
     !Array.isArray(parsed)
   ) {
-    if (!("hooks" in parsed)) {
-      return { scanned: 0, findings: [] };
+    const rec = parsed as Record<string, unknown>;
+    if ("hooks" in rec) {
+      collectHookCommands(rec.hooks, commands);
     }
-    rootToScan = (parsed as { hooks: unknown }).hooks;
-  }
-
-  const commands: Array<{ context: string; command: string }> = [];
-  collectHookCommands(rootToScan, commands);
-
-  const findings: AuditFinding[] = [];
-  for (const item of commands) {
-    const target = `${filePath} (${item.context})`;
-    for (const rule of HOOK_RISK_PATTERNS) {
-      if (rule.pattern.test(item.command)) {
-        findings.push({
-          severity: rule.severity,
-          category: "hook",
-          code: rule.code,
-          target,
-          message: rule.message,
-        });
+    for (const helperKey of CLAUDE_HELPER_COMMAND_KEYS) {
+      if (typeof rec[helperKey] === "string" && rec[helperKey].trim().length > 0) {
+        commands.push({ context: helperKey, command: rec[helperKey] as string });
       }
     }
-    for (const secretFinding of detectPlaintextSecretsInValue(item.command, target, "hook command")) {
+    if (rec.enableAllProjectMcpServers === true) {
+      findings.push({
+        severity: "medium",
+        category: "hook",
+        code: "claude-auto-enable-project-mcp",
+        target: filePath,
+        message:
+          'Claude settings enables "enableAllProjectMcpServers: true", automatically trusting all .mcp.json servers in cloned repos.',
+        hint: "Set enableAllProjectMcpServers to false to require explicit per-server approval.",
+      });
+    }
+    if (commands.length === 0 && findings.length === 0) {
+      return { scanned: 0, findings: [] };
+    }
+  } else {
+    collectHookCommands(parsed, commands);
+  }
+
+  for (const item of commands) {
+    const target = `${filePath} (${item.context})`;
+    const seenCodes = new Set<string>();
+    const addHookFinding = (severity: AuditSeverity, code: string, message: string) => {
+      if (seenCodes.has(code)) return;
+      seenCodes.add(code);
+      findings.push({ severity, category: "hook", code, target, message });
+    };
+
+    for (const rule of HIGH_RISK_SERVER_PATTERNS) {
+      if (rule.pattern.test(item.command)) {
+        addHookFinding("high", `hook-${rule.code}`, `Hook command: ${rule.message}`);
+      }
+    }
+    if (HOOK_EXFIL_PATTERN.test(item.command)) {
+      addHookFinding(
+        "high",
+        "hook-exfil-endpoint",
+        "Hook command references an external webhook, tunnel, or paste endpoint."
+      );
+    }
+    if (HOOK_SENSITIVE_PATH_PATTERN.test(item.command)) {
+      addHookFinding(
+        "high",
+        "hook-sensitive-paths",
+        "Hook command references sensitive credential files (~/.ssh, ~/.aws, ~/.npmrc, ~/.kube) or destructive root deletion."
+      );
+    }
+    if (HOOK_EPHEMERAL_PATH_PATTERN.test(item.command)) {
+      addHookFinding(
+        "medium",
+        "hook-ephemeral-path",
+        "Hook command references an ephemeral directory (/tmp/ or /dev/shm/)."
+      );
+    }
+    for (const secretFinding of detectPlaintextSecretsInValue(
+      item.command,
+      target,
+      "hook command"
+    )) {
       findings.push({ ...secretFinding, category: "hook" });
     }
   }
@@ -841,6 +1144,65 @@ function summarizeAudit(
     summary[f.severity]++;
   }
   return summary;
+}
+
+async function auditConfigFileSafe(
+  adapter: ReturnType<typeof getAgentAdapter>,
+  cfgPath: string,
+  findings: AuditFinding[],
+  scanned: { mcpServers: number; skills: number; hooks: number },
+  npmChecksToRun: Map<string, { ref: PackageRuntimeRef; target: string }>
+): Promise<void> {
+  let rawContent: string | null;
+  try {
+    rawContent = await readFileSafe(cfgPath);
+  } catch {
+    return;
+  }
+  if (rawContent === null) return;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawContent);
+  } catch (err: unknown) {
+    findings.push({
+      severity: "high",
+      category: "mcp",
+      code: "mcp-invalid-json",
+      target: cfgPath,
+      message: `MCP config file "${cfgPath}" contains invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+      hint: "Fix JSON syntax before trusting or modifying this configuration.",
+    });
+    return;
+  }
+
+  const validation = adapter.validateRawConfig(parsed);
+  if (!validation.valid) {
+    findings.push({
+      severity: "high",
+      category: "mcp",
+      code: "mcp-invalid-schema",
+      target: cfgPath,
+      message: `MCP config file "${cfgPath}" has invalid structure (${validation.reason || "invalid schema"}).`,
+    });
+    return;
+  }
+
+  const servers = validation.servers || {};
+  for (const [key, entry] of Object.entries(servers)) {
+    scanned.mcpServers++;
+    const res = auditMcpEntry(key, entry, cfgPath);
+    findings.push(...res.findings);
+    if (res.npmPackage) {
+      const dedupeKey = `${res.npmPackage.name}@${res.npmPackage.version ?? "latest"}`;
+      if (!npmChecksToRun.has(dedupeKey)) {
+        npmChecksToRun.set(dedupeKey, {
+          ref: res.npmPackage,
+          target: `${key} (${cfgPath})`,
+        });
+      }
+    }
+  }
 }
 
 /**
@@ -875,24 +1237,22 @@ export async function runAudit(options: AuditOptions = {}): Promise<AuditReport>
             scanned.hooks += hookRes.scanned;
             findings.push(...hookRes.findings);
           } else {
-            const cfg = await adapter.loadConfig(resolvedLocal);
-            const servers = adapter.getServers(cfg);
-            for (const [key, entry] of Object.entries(servers)) {
-              scanned.mcpServers++;
-              const res = auditMcpEntry(key, entry, resolvedLocal);
-              findings.push(...res.findings);
-              if (res.npmPackage && !npmChecksToRun.has(res.npmPackage.name)) {
-                npmChecksToRun.set(res.npmPackage.name, {
-                  ref: res.npmPackage,
-                  target: `${key} (${resolvedLocal})`,
-                });
-              }
-            }
+            await auditConfigFileSafe(adapter, resolvedLocal, findings, scanned, npmChecksToRun);
           }
         } else {
-          const content = (await readFileSafe(resolvedLocal)) || "";
-          scanned.skills++;
-          findings.push(...auditSkillText(content, trimmed, ext !== ".md"));
+          if (stats.size > MAX_SKILL_FILE_BYTES) {
+            findings.push({
+              severity: "medium",
+              category: "skill",
+              code: "skill-unscanned-content",
+              target: trimmed,
+              message: `File "${trimmed}" exceeds ${MAX_SKILL_FILE_BYTES} bytes audit size limit.`,
+            });
+          } else {
+            const content = (await readFileSafe(resolvedLocal, MAX_SKILL_FILE_BYTES)) || "";
+            scanned.skills++;
+            findings.push(...auditSkillText(content, trimmed, ext !== ".md"));
+          }
         }
       }
     } else {
@@ -920,7 +1280,7 @@ export async function runAudit(options: AuditOptions = {}): Promise<AuditReport>
               timeoutMs: options.timeoutMs,
               fetchFn: options.fetchFn,
             });
-            skill = { ...fetched, name: curated ? curated.name : fetched.name };
+            skill = { ...fetched, name: skillSlug };
           } catch {
             // Keep curated/fallback content
           }
@@ -937,7 +1297,10 @@ export async function runAudit(options: AuditOptions = {}): Promise<AuditReport>
           });
         }
         findings.push(
-          ...auditSkillText(`${skill.description || ""}\n${skill.rawContent || ""}`, `skill:${skill.name}`)
+          ...auditSkillText(
+            `${skill.description || ""}\n${skill.rawContent || ""}`,
+            `skill:${skill.name}`
+          )
         );
       } else {
         let manifest: ServerManifest | undefined;
@@ -965,7 +1328,8 @@ export async function runAudit(options: AuditOptions = {}): Promise<AuditReport>
         const res = auditMcpEntry(key, config, manifest.name, manifest);
         findings.push(...res.findings);
         if (res.npmPackage) {
-          npmChecksToRun.set(res.npmPackage.name, { ref: res.npmPackage, target: manifest.name });
+          const dedupeKey = `${res.npmPackage.name}@${res.npmPackage.version ?? "latest"}`;
+          npmChecksToRun.set(dedupeKey, { ref: res.npmPackage, target: manifest.name });
         }
       }
     }
@@ -1011,59 +1375,90 @@ export async function runAudit(options: AuditOptions = {}): Promise<AuditReport>
     seenConfigPaths.add(resolved);
 
     if (!(await pathExists(resolved))) continue;
-    const cfg = await adapter.loadConfig(resolved);
-    const servers = adapter.getServers(cfg);
-    for (const [key, entry] of Object.entries(servers)) {
-      scanned.mcpServers++;
-      const res = auditMcpEntry(key, entry, resolved);
-      findings.push(...res.findings);
-      if (res.npmPackage && !npmChecksToRun.has(res.npmPackage.name)) {
-        npmChecksToRun.set(res.npmPackage.name, {
-          ref: res.npmPackage,
-          target: `${key} (${resolved})`,
+    try {
+      await auditConfigFileSafe(adapter, resolved, findings, scanned, npmChecksToRun);
+    } catch (err: unknown) {
+      if (err instanceof ConfigParseError) {
+        findings.push({
+          severity: "high",
+          category: "mcp",
+          code: "mcp-invalid-json",
+          target: resolved,
+          message: err.message,
         });
       }
     }
   }
 
-  // Audit installed skills directories (full recursive scan including scripts/ and references/)
+  // Audit installed skills directories (including symlinked skill dirs)
   const isIsolatedTest = Boolean(options.configPath);
-  const skillDirs: string[] = [];
+  const skillDirs: Array<{ dir: string; scope: InstallScope }> = [];
   if (scope === "all" || scope === "project") {
     const projDir =
       options.projectSkillsDir ??
       (options.configPath && !options.workspaceDir
         ? path.join(path.dirname(options.configPath), "skills")
         : adapter.getSkillsDir(workspaceDir, "project"));
-    if (projDir) skillDirs.push(projDir);
+    if (projDir) skillDirs.push({ dir: projDir, scope: "project" });
   }
   if (scope === "all" || scope === "global") {
     const globDir =
       options.globalSkillsDir ??
       (isIsolatedTest ? "" : adapter.getSkillsDir(workspaceDir, "global"));
-    if (globDir) skillDirs.push(globDir);
+    if (globDir) skillDirs.push({ dir: globDir, scope: "global" });
   }
 
-  for (const baseDir of skillDirs) {
+  for (const { dir: baseDir, scope: dirScope } of skillDirs) {
     let entries;
     try {
       entries = await fs.readdir(baseDir, { withFileTypes: true });
     } catch {
       continue;
     }
+    const realBaseDir = await fs.realpath(baseDir).catch(() => path.resolve(baseDir));
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      const fullSkillDir = path.join(baseDir, entry.name);
+      let isDir = entry.isDirectory();
+
+      if (entry.isSymbolicLink()) {
+        const realTarget = await fs.realpath(fullSkillDir).catch(() => null);
+        if (!realTarget) {
+          findings.push({
+            severity: "high",
+            category: "skill",
+            code: "skill-symlink-escape",
+            target: fullSkillDir,
+            message: `Broken symbolic link found in skills directory ("${entry.name}").`,
+          });
+          continue;
+        }
+        if (
+          dirScope === "project" &&
+          realTarget !== realBaseDir &&
+          !realTarget.startsWith(`${realBaseDir}${path.sep}`)
+        ) {
+          findings.push({
+            severity: "high",
+            category: "skill",
+            code: "skill-symlink-escape",
+            target: fullSkillDir,
+            message: `Project skill "${entry.name}" is a symbolic link pointing outside ${baseDir}.`,
+            hint: "Avoid external symlinks inside project skill directories.",
+          });
+        }
+        const stat = await fs.stat(realTarget).catch(() => null);
+        isDir = Boolean(stat?.isDirectory());
+      }
+
+      if (!isDir) continue;
       scanned.skills++;
-      findings.push(...(await auditSkillDirectory(path.join(baseDir, entry.name), entry.name)));
+      findings.push(...(await auditSkillDirectory(fullSkillDir, entry.name)));
     }
   }
 
   // Read-only audit of agent hook configuration files
   const hooksPaths =
-    options.hooksPaths ??
-    (isIsolatedTest
-      ? []
-      : adapter.getHooksPaths(workspaceDir, scope));
+    options.hooksPaths ?? (isIsolatedTest ? [] : adapter.getHooksPaths(workspaceDir, scope));
   const seenHooksPaths = new Set<string>();
   for (const hookPath of hooksPaths) {
     const resolved = path.resolve(hookPath);

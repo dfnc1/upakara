@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathExists, readJsonSafe } from "../detect/rules.js";
 import type {
   ArgumentItem,
   EnvironmentVariable,
@@ -10,6 +9,11 @@ import type {
   RemoteHeaderItem,
   ServerManifest,
 } from "../types.js";
+import {
+  assertSafeRealTarget,
+  readExistingJsonConfig,
+  writeFileAtomicSafe,
+} from "./fs-safe.js";
 import type {
   AgentAdapter,
   AgentMcpServerConfig,
@@ -158,6 +162,20 @@ function headerNameToEnvVar(headerName: string): string {
   );
 }
 
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const VALID_ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const VALID_HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,128}$/;
+
+function safeSetProperty(target: Record<string, string>, key: string, value: string): void {
+  if (!key || FORBIDDEN_KEYS.has(key)) return;
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 /**
  * Builds an agent-compatible header map for a remote MCP endpoint.
  */
@@ -172,17 +190,25 @@ export function buildRemoteHeaders(
 
   if (Array.isArray(remote.headers)) {
     for (const item of remote.headers) {
+      if (!VALID_HEADER_NAME_PATTERN.test(item.name) || FORBIDDEN_KEYS.has(item.name)) {
+        continue;
+      }
       if (item.value) {
-        headers[item.name] = normalizePlaceholders(item.value, syntax);
+        safeSetProperty(headers, item.name, normalizePlaceholders(item.value, syntax));
       } else if (item.isRequired || item.isSecret) {
-        headers[item.name] = formatEnvTemplate(headerNameToEnvVar(item.name), syntax);
+        safeSetProperty(
+          headers,
+          item.name,
+          formatEnvTemplate(headerNameToEnvVar(item.name), syntax)
+        );
       }
     }
     return headers;
   }
 
   for (const [k, v] of Object.entries(remote.headers)) {
-    headers[k] = normalizePlaceholders(v, syntax);
+    if (!VALID_HEADER_NAME_PATTERN.test(k) || FORBIDDEN_KEYS.has(k)) continue;
+    safeSetProperty(headers, k, normalizePlaceholders(v, syntax));
   }
   return headers;
 }
@@ -355,7 +381,10 @@ export function buildResolvedServerSpec(
 
     if (pkg.environmentVariables && pkg.environmentVariables.length > 0) {
       for (const envVar of pkg.environmentVariables) {
-        env[envVar.name] = formatEnvTemplate(envVar.name, syntax);
+        if (!VALID_ENV_NAME_PATTERN.test(envVar.name) || FORBIDDEN_KEYS.has(envVar.name)) {
+          continue;
+        }
+        safeSetProperty(env, envVar.name, formatEnvTemplate(envVar.name, syntax));
       }
     }
 
@@ -464,14 +493,13 @@ export function validateAgyRawConfig(parsed: unknown): {
   };
 }
 
-export async function loadAgyConfig(customPath?: string): Promise<AgyMcpConfigFile> {
+export async function loadAgyConfig(
+  customPath?: string,
+  options?: { boundaryDir?: string }
+): Promise<AgyMcpConfigFile> {
   const targetPath = customPath || getDefaultAgyConfigPath();
-  const exists = await pathExists(targetPath);
-  if (!exists) {
-    return { mcpServers: {} };
-  }
-  const loaded = await readJsonSafe<AgyMcpConfigFile>(targetPath);
-  if (!loaded || typeof loaded !== "object") {
+  const loaded = await readExistingJsonConfig<AgyMcpConfigFile>(targetPath, options);
+  if (!loaded) {
     return { mcpServers: {} };
   }
   if (!loaded.mcpServers) {
@@ -484,7 +512,10 @@ export async function loadAgyConfig(customPath?: string): Promise<AgyMcpConfigFi
  * Ensures an Antigravity plugin directory contains its required `plugin.json`
  * marker file whenever Upakara writes a project-scoped plugin `mcp_config.json`.
  */
-async function ensureAgyPluginManifestIfNeeded(targetConfigPath: string): Promise<void> {
+async function ensureAgyPluginManifestIfNeeded(
+  targetConfigPath: string,
+  boundaryDir?: string
+): Promise<void> {
   const fileName = path.basename(targetConfigPath);
   const pluginDir = path.dirname(targetConfigPath);
   const pluginsParent = path.basename(path.dirname(pluginDir));
@@ -494,35 +525,41 @@ async function ensureAgyPluginManifestIfNeeded(targetConfigPath: string): Promis
   }
 
   const manifestPath = path.join(pluginDir, "plugin.json");
-  if (await pathExists(manifestPath)) {
+  await assertSafeRealTarget(manifestPath, boundaryDir);
+
+  try {
+    await fs.lstat(manifestPath);
     return;
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      throw err;
+    }
   }
 
   const pluginName = path.basename(pluginDir) || "upakara";
   const manifest = {
     name: pluginName,
   };
-  await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n", {
-    encoding: "utf-8",
+  await writeFileAtomicSafe(manifestPath, JSON.stringify(manifest, null, 2) + "\n", {
     mode: 0o644,
+    dirMode: 0o700,
+    boundaryDir,
   });
 }
 
 export async function saveAgyConfig(
   config: AgyMcpConfigFile,
-  customPath?: string
+  customPath?: string,
+  options?: { boundaryDir?: string }
 ): Promise<string> {
   const targetPath = customPath || getDefaultAgyConfigPath();
-  const dir = path.dirname(targetPath);
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-
-  const tempPath = `${targetPath}.tmp.${Date.now()}`;
   const serialized = JSON.stringify(config, null, 2) + "\n";
-  await fs.writeFile(tempPath, serialized, { encoding: "utf-8", mode: 0o600 });
-  await fs.rename(tempPath, targetPath);
-
-  await ensureAgyPluginManifestIfNeeded(targetPath);
-
+  await writeFileAtomicSafe(targetPath, serialized, {
+    mode: 0o600,
+    dirMode: 0o700,
+    boundaryDir: options?.boundaryDir,
+  });
+  await ensureAgyPluginManifestIfNeeded(targetPath, options?.boundaryDir);
   return targetPath;
 }
 

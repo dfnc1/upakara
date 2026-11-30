@@ -35,8 +35,17 @@ export async function readJsonSafe<T = unknown>(filePath: string): Promise<T | n
   }
 }
 
-export async function readFileSafe(filePath: string): Promise<string | null> {
+export const MAX_SAFE_TEXT_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
+
+export async function readFileSafe(
+  filePath: string,
+  maxBytes: number = MAX_SAFE_TEXT_FILE_BYTES
+): Promise<string | null> {
   try {
+    const stat = await fs.stat(filePath);
+    if (!stat.isFile() || stat.size > maxBytes) {
+      return null;
+    }
     return await fs.readFile(filePath, "utf-8");
   } catch {
     return null;
@@ -143,7 +152,7 @@ export const defaultDetectionRules: DetectionRule[] = [
       for (const candidate of composeCandidates) {
         const composePath = path.join(workspaceDir, candidate);
         const content = await readFileSafe(composePath);
-        if (content && /image:\s*.*postgres/i.test(content)) {
+        if (content && /^\s*image:\s*[^\r\n]*postgres/im.test(content)) {
           signals.push(
             {
               ruleId: "detect-postgres",
@@ -293,7 +302,7 @@ export const defaultDetectionRules: DetectionRule[] = [
       for (const candidate of composeCandidates) {
         const composePath = path.join(workspaceDir, candidate);
         const content = await readFileSafe(composePath);
-        if (content && /image:\s*.*redis/i.test(content)) {
+        if (content && /^\s*image:\s*[^\r\n]*redis/im.test(content)) {
           return [
             {
               ruleId: "detect-redis",
@@ -683,7 +692,7 @@ export const defaultDetectionRules: DetectionRule[] = [
       ];
       for (const candidate of composeCandidates) {
         const content = await readFileSafe(path.join(workspaceDir, candidate));
-        if (content && /image:\s*.*mongo/i.test(content)) {
+        if (content && /^\s*image:\s*[^\r\n]*mongo/im.test(content)) {
           return [
             {
               ruleId: "detect-mongodb",
