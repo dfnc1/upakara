@@ -337,4 +337,73 @@ describe("CLI installCommand", () => {
     expect(remoteText).toContain("Remote Auth Headers:");
     expect(remoteText).toContain("Authorization");
   });
+
+  it("installs project-scoped MCP bundles for agy (with plugin.json), claude (.mcp.json), and cursor (.cursor/mcp.json)", async () => {
+    const mockFetch = async () =>
+      new Response(
+        JSON.stringify({
+          server: {
+            name: "io.github.contextflo/postgres-mcp",
+            version: "0.1.4",
+            description: "Postgres MCP",
+            packages: [
+              {
+                registryType: "npm",
+                identifier: "@contextflo/postgres-mcp",
+                environmentVariables: [{ name: "DATABASE_URL", isRequired: true, isSecret: true }],
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+
+    // 1. agy project scope -> .agents/plugins/upakara/mcp_config.json + plugin.json
+    const agyCode = await installCommand("io.github.contextflo/postgres-mcp", {
+      agent: "agy",
+      scope: "project",
+      workspaceDir: tempDir,
+      cachePath: cacheFile,
+      fetchFn: mockFetch as unknown as typeof fetch,
+      confirmFn: async () => true,
+      stdout: () => {},
+    });
+    expect(agyCode).toBe(0);
+    const pluginJson = JSON.parse(
+      await fs.readFile(path.join(tempDir, ".agents", "plugins", "upakara", "plugin.json"), "utf-8")
+    );
+    expect(pluginJson.name).toBe("upakara");
+
+    // 2. claude project scope -> .mcp.json
+    const claudeCode = await installCommand("io.github.contextflo/postgres-mcp", {
+      agent: "claude",
+      scope: "project",
+      workspaceDir: tempDir,
+      cachePath: cacheFile,
+      fetchFn: mockFetch as unknown as typeof fetch,
+      confirmFn: async () => true,
+      stdout: () => {},
+    });
+    expect(claudeCode).toBe(0);
+    const claudeCfg = JSON.parse(await fs.readFile(path.join(tempDir, ".mcp.json"), "utf-8"));
+    expect(claudeCfg.mcpServers["postgres-mcp"].type).toBe("stdio");
+
+    // 3. cursor project scope -> .cursor/mcp.json with ${env:DATABASE_URL}
+    const cursorCode = await installCommand("io.github.contextflo/postgres-mcp", {
+      agent: "cursor",
+      scope: "project",
+      workspaceDir: tempDir,
+      cachePath: cacheFile,
+      fetchFn: mockFetch as unknown as typeof fetch,
+      confirmFn: async () => true,
+      stdout: () => {},
+    });
+    expect(cursorCode).toBe(0);
+    const cursorCfg = JSON.parse(
+      await fs.readFile(path.join(tempDir, ".cursor", "mcp.json"), "utf-8")
+    );
+    expect(cursorCfg.mcpServers["postgres-mcp"].env).toEqual({
+      DATABASE_URL: "${env:DATABASE_URL}",
+    });
+  });
 });

@@ -4,7 +4,7 @@ import pc from "picocolors";
 import { getAgentAdapter } from "../../core/install/adapter.js";
 import { generateServerKey } from "../../core/install/agy.js";
 import { listInstalledSkills } from "../../core/install/skill.js";
-import type { DetectionSignal } from "../../core/detect/rules.js";
+import { type DetectionSignal, pathExists } from "../../core/detect/rules.js";
 import { scanWorkspace } from "../../core/detect/scanner.js";
 import type { ClientOptions } from "../../core/sources/registry.js";
 import { installCommand } from "./install.js";
@@ -96,13 +96,30 @@ export async function scanCommand(
   const mcpSignals = result.signals.filter((s) => s.toolType === "mcp");
   const skillSignals = result.signals.filter((s) => s.toolType === "skill");
 
-  // Detect already-installed MCP servers and skills
+  // Detect already-installed MCP servers (both project and global scopes) and skills
   const installedMcpKeys = new Set<string>();
   const installedSkillNames = new Set<string>();
   try {
-    const mcpConfig = await adapter.loadConfig(options.configPath);
-    for (const k of Object.keys(adapter.getServers(mcpConfig))) {
-      installedMcpKeys.add(k.toLowerCase());
+    if (options.configPath) {
+      const mcpConfig = await adapter.loadConfig(options.configPath);
+      for (const k of Object.keys(adapter.getServers(mcpConfig))) {
+        installedMcpKeys.add(k.toLowerCase());
+      }
+    } else {
+      const projectCfgPath = adapter.getConfigPath("project", result.workspaceDir);
+      if (await pathExists(projectCfgPath)) {
+        const projectCfg = await adapter.loadConfig(projectCfgPath);
+        for (const k of Object.keys(adapter.getServers(projectCfg))) {
+          installedMcpKeys.add(k.toLowerCase());
+        }
+      }
+      const globalCfgPath = adapter.getConfigPath("global", result.workspaceDir);
+      if (await pathExists(globalCfgPath)) {
+        const globalCfg = await adapter.loadConfig(globalCfgPath);
+        for (const k of Object.keys(adapter.getServers(globalCfg))) {
+          installedMcpKeys.add(k.toLowerCase());
+        }
+      }
     }
   } catch {
     // Ignore config read errors during scan
@@ -187,7 +204,7 @@ export async function scanCommand(
       for (const identifier of chosenIdentifiers) {
         await installCommand(identifier, {
           agent: agentName,
-          scope: options.scope || "project",
+          scope: options.scope,
           workspaceDir: result.workspaceDir,
           skillsTargetDir: options.skillsTargetDir,
           configPath: options.configPath,

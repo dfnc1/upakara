@@ -1,8 +1,13 @@
 import path from "node:path";
 import pc from "picocolors";
+import { pathExists } from "../../core/detect/rules.js";
 import { getAgentAdapter } from "../../core/install/adapter.js";
 import { listInstalledSkills } from "../../core/install/skill.js";
-import { normalizeMcpEntry } from "../../core/install/types.js";
+import {
+  type AgentMcpServerConfig,
+  extractEnvTemplateVars,
+  normalizeMcpEntry,
+} from "../../core/install/types.js";
 
 export interface ListCommandOptions {
   agent?: string;
@@ -17,11 +22,11 @@ export interface ListCommandOptions {
   stderr?: (msg: string) => void;
 }
 
-const ENV_REF_PATTERN = /\$\{([A-Za-z0-9_]+)\}|\{env:([A-Za-z0-9_]+)\}/;
-
-function extractReferencedEnvVar(value: string): string | null {
-  const match = value.match(ENV_REF_PATTERN);
-  return match ? match[1] || match[2] || null : null;
+interface ScopedServerRecord {
+  key: string;
+  scope?: "project" | "global";
+  configPath: string;
+  entry: AgentMcpServerConfig;
 }
 
 export async function listCommand(options: ListCommandOptions = {}): Promise<number> {
@@ -41,14 +46,48 @@ export async function listCommand(options: ListCommandOptions = {}): Promise<num
 
   const listType = options.type || "all";
   const listScope = options.scope || "all";
-  const targetConfigPath = options.configPath || adapter.getDefaultConfigPath();
+  const workspaceDir = options.workspaceDir || process.cwd();
 
   const includeMcp = listType === "all" || listType === "mcp";
   const includeSkill = listType === "all" || listType === "skill";
 
-  const currentConfig = includeMcp ? await adapter.loadConfig(targetConfigPath) : {};
-  const servers = includeMcp ? adapter.getServers(currentConfig) : {};
-  const serverKeys = Object.keys(servers);
+  const scopedServers: ScopedServerRecord[] = [];
+  const mergedServers: Record<string, AgentMcpServerConfig> = {};
+  let primaryConfigPath =
+    options.configPath ||
+    adapter.getConfigPath(listScope === "project" ? "project" : "global", workspaceDir);
+
+  if (includeMcp) {
+    if (options.configPath) {
+      const cfg = await adapter.loadConfig(options.configPath);
+      const servers = adapter.getServers(cfg);
+      for (const [key, entry] of Object.entries(servers)) {
+        mergedServers[key] = entry;
+        scopedServers.push({ key, configPath: options.configPath, entry });
+      }
+    } else {
+      const scopesToLoad: Array<"project" | "global"> =
+        listScope === "all" ? ["project", "global"] : [listScope];
+
+      for (const scope of scopesToLoad) {
+        const cfgPath = adapter.getConfigPath(scope, workspaceDir);
+        if (listScope === "all" && scope === "project" && !(await pathExists(cfgPath))) {
+          continue;
+        }
+        const cfg = await adapter.loadConfig(cfgPath);
+        const servers = adapter.getServers(cfg);
+        for (const [key, entry] of Object.entries(servers)) {
+          if (!(key in mergedServers)) {
+            mergedServers[key] = entry;
+          }
+          scopedServers.push({ key, scope, configPath: cfgPath, entry });
+        }
+        if (scope === "project" && Object.keys(servers).length > 0 && listScope === "project") {
+          primaryConfigPath = cfgPath;
+        }
+      }
+    }
+  }
 
   // Isolate temp-dir tests when configPath is provided without explicit globalSkillsDir
   const isIsolatedTest = Boolean(options.configPath);
@@ -57,8 +96,7 @@ export async function listCommand(options: ListCommandOptions = {}): Promise<num
     (options.configPath && !options.workspaceDir
       ? path.join(path.dirname(options.configPath), "skills")
       : undefined);
-  const resolvedGlobalSkillsDir =
-    options.globalSkillsDir ?? (isIsolatedTest ? "" : undefined);
+  const resolvedGlobalSkillsDir = options.globalSkillsDir ?? (isIsolatedTest ? "" : undefined);
 
   const skills = includeSkill
     ? await listInstalledSkills(adapter, {
@@ -71,19 +109,19 @@ export async function listCommand(options: ListCommandOptions = {}): Promise<num
 
   if (options.json) {
     if (listType === "mcp") {
-      log(JSON.stringify(servers, null, 2));
+      log(JSON.stringify(mergedServers, null, 2));
     } else if (listType === "skill") {
       log(JSON.stringify(skills, null, 2));
     } else {
-      log(JSON.stringify({ mcpServers: servers, skills }, null, 2));
+      log(JSON.stringify({ mcpServers: mergedServers, skills }, null, 2));
     }
     return 0;
   }
 
   if (includeMcp) {
-    if (serverKeys.length === 0) {
+    if (scopedServers.length === 0) {
       log(`No MCP servers currently configured in ${adapter.displayName}.`);
-      log(pc.dim(`Config file: ${targetConfigPath}`));
+      log(pc.dim(`Config file: ${primaryConfigPath}`));
       if (!includeSkill || skills.length === 0) {
         log("");
         log("To discover and install tools, run:");
@@ -97,22 +135,23 @@ export async function listCommand(options: ListCommandOptions = {}): Promise<num
         log("");
       }
     } else {
-      log(`Configured MCP tools in ${adapter.displayName} (${serverKeys.length}):`);
-      log(pc.dim(`Location: ${targetConfigPath}`));
+      log(`Configured MCP tools in ${adapter.displayName} (${scopedServers.length}):`);
+      const uniquePaths = Array.from(new Set(scopedServers.map((s) => s.configPath)));
+      log(pc.dim(`Location: ${uniquePaths.join(", ")}`));
       log("");
 
-      for (const key of serverKeys) {
-        const entry = servers[key];
-        const normalized = normalizeMcpEntry(entry);
-        const header = pc.bold(pc.cyan(`● ${key}`));
+      for (const item of scopedServers) {
+        const normalized = normalizeMcpEntry(item.entry);
+        const header = pc.bold(pc.cyan(`● ${item.key}`));
+        const scopeBadge = item.scope ? ` ${pc.dim(`[${item.scope}]`)}` : "";
 
         if (normalized?.transport === "remote" && normalized.url) {
-          log(`  ${header} ${pc.magenta("[remote]")}`);
+          log(`  ${header} ${pc.magenta("[remote]")}${scopeBadge}`);
           log(`    ${pc.dim("URL:")} ${normalized.url}`);
           if (normalized.headers && Object.keys(normalized.headers).length > 0) {
             log(`    ${pc.dim("Headers:")}`);
             for (const [hdrKey, hdrVal] of Object.entries(normalized.headers)) {
-              const refVar = extractReferencedEnvVar(hdrVal);
+              const refVar = extractEnvTemplateVars(hdrVal)[0];
               if (refVar) {
                 const isSet = Boolean(process.env[refVar]);
                 const status = isSet
@@ -126,13 +165,13 @@ export async function listCommand(options: ListCommandOptions = {}): Promise<num
           }
         } else if (normalized?.transport === "stdio" && normalized.command) {
           const fullCommand = [normalized.command, ...(normalized.args || [])].join(" ");
-          log(`  ${header} ${pc.green("[stdio]")}`);
+          log(`  ${header} ${pc.green("[stdio]")}${scopeBadge}`);
           log(`    ${pc.dim("Command:")} ${fullCommand}`);
 
           if (normalized.env && Object.keys(normalized.env).length > 0) {
             log(`    ${pc.dim("Env:")}`);
             for (const [envKey, envVal] of Object.entries(normalized.env)) {
-              const rawName = extractReferencedEnvVar(envVal) || envKey;
+              const rawName = extractEnvTemplateVars(envVal)[0] || envKey;
               const isSet = Boolean(process.env[rawName]);
               const status = isSet
                 ? pc.green("✓ active in env")
@@ -173,7 +212,7 @@ export async function listCommand(options: ListCommandOptions = {}): Promise<num
     }
   }
 
-  if (serverKeys.length > 0 || skills.length > 0) {
+  if (scopedServers.length > 0 || skills.length > 0) {
     log("To remove a tool or skill, run:");
     log(`  ${pc.cyan("upakara uninstall <name>")}`);
     log("");

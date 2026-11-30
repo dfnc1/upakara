@@ -13,6 +13,8 @@ import type {
 import type {
   AgentAdapter,
   AgentMcpServerConfig,
+  EnvTemplateSyntax,
+  InstallScope,
   McpConfigFile,
   McpServerConfig,
   RemoteConfig,
@@ -24,8 +26,7 @@ export type AgyStdioConfig = StdioConfig;
 export type AgyRemoteConfig = RemoteConfig;
 export type AgyServerConfig = McpServerConfig;
 export type AgyMcpConfigFile = McpConfigFile;
-
-export type EnvTemplateSyntax = "dollar" | "opencode";
+export type { EnvTemplateSyntax } from "./types.js";
 
 const PACKAGE_REGISTRY_PRIORITY = ["npm", "pypi", "oci"] as const;
 const GENERIC_SERVER_SLUGS = new Set(["mcp", "server", "mcp-server", "index", "default"]);
@@ -47,7 +48,9 @@ export function formatEnvTemplate(
   varName: string,
   syntax: EnvTemplateSyntax = "dollar"
 ): string {
-  return syntax === "opencode" ? `{env:${varName}}` : `\${${varName}}`;
+  if (syntax === "opencode") return `{env:${varName}}`;
+  if (syntax === "cursor") return `\${env:${varName}}`;
+  return `\${${varName}}`;
 }
 
 export function getDefaultAgyConfigPath(): string {
@@ -55,6 +58,21 @@ export function getDefaultAgyConfigPath(): string {
     return process.env.AGY_MCP_CONFIG_PATH;
   }
   return path.join(os.homedir(), ".gemini", "config", "mcp_config.json");
+}
+
+/**
+ * Resolves the MCP config path for agy:
+ * - global:  ~/.gemini/config/mcp_config.json
+ * - project: <workspace>/.agents/plugins/upakara/mcp_config.json (native Antigravity plugin)
+ */
+export function getAgyConfigPath(
+  scope: InstallScope = "global",
+  workspaceDir: string = process.cwd()
+): string {
+  if (scope === "project") {
+    return path.join(workspaceDir, ".agents", "plugins", "upakara", "mcp_config.json");
+  }
+  return getDefaultAgyConfigPath();
 }
 
 function sanitizeSlugSegment(raw: string): string {
@@ -292,13 +310,14 @@ export type ResolvedServerSpec =
   | {
       key: string;
       transport: "remote";
+      remoteType: string;
       url: string;
       headers: Record<string, string>;
     };
 
 /**
  * Resolves a ServerManifest into a transport-normalized configuration spec
- * shared by both agy and OpenCode adapters.
+ * shared by agy, OpenCode, Claude Code, and Cursor adapters.
  */
 export function buildResolvedServerSpec(
   manifest: ServerManifest,
@@ -349,6 +368,7 @@ export function buildResolvedServerSpec(
     return {
       key,
       transport: "remote",
+      remoteType: remote.type,
       url: remote.url,
       headers: buildRemoteHeaders(remote, syntax),
     };
@@ -460,6 +480,34 @@ export async function loadAgyConfig(customPath?: string): Promise<AgyMcpConfigFi
   return loaded;
 }
 
+/**
+ * Ensures an Antigravity plugin directory contains its required `plugin.json`
+ * marker file whenever Upakara writes a project-scoped plugin `mcp_config.json`.
+ */
+async function ensureAgyPluginManifestIfNeeded(targetConfigPath: string): Promise<void> {
+  const fileName = path.basename(targetConfigPath);
+  const pluginDir = path.dirname(targetConfigPath);
+  const pluginsParent = path.basename(path.dirname(pluginDir));
+
+  if (fileName !== "mcp_config.json" || pluginsParent !== "plugins") {
+    return;
+  }
+
+  const manifestPath = path.join(pluginDir, "plugin.json");
+  if (await pathExists(manifestPath)) {
+    return;
+  }
+
+  const pluginName = path.basename(pluginDir) || "upakara";
+  const manifest = {
+    name: pluginName,
+  };
+  await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n", {
+    encoding: "utf-8",
+    mode: 0o644,
+  });
+}
+
 export async function saveAgyConfig(
   config: AgyMcpConfigFile,
   customPath?: string
@@ -473,12 +521,14 @@ export async function saveAgyConfig(
   await fs.writeFile(tempPath, serialized, { encoding: "utf-8", mode: 0o600 });
   await fs.rename(tempPath, targetPath);
 
+  await ensureAgyPluginManifestIfNeeded(targetPath);
+
   return targetPath;
 }
 
 export function getAgySkillsDir(
   workspaceDir: string = process.cwd(),
-  scope: "project" | "global" = "project"
+  scope: InstallScope = "project"
 ): string {
   if (scope === "global") {
     if (process.env.AGY_GLOBAL_SKILLS_DIR) {
@@ -489,10 +539,28 @@ export function getAgySkillsDir(
   return path.join(workspaceDir, ".agents", "skills");
 }
 
+export function getAgyHooksPaths(
+  workspaceDir: string = process.cwd(),
+  scope: InstallScope | "all" = "all"
+): string[] {
+  const paths: string[] = [];
+  if (scope === "all" || scope === "project") {
+    paths.push(
+      path.join(workspaceDir, ".agents", "hooks.json"),
+      path.join(workspaceDir, ".agents", "plugins", "upakara", "hooks.json")
+    );
+  }
+  if (scope === "all" || scope === "global") {
+    paths.push(path.join(os.homedir(), ".gemini", "config", "hooks.json"));
+  }
+  return paths;
+}
+
 export const agyAdapter: AgentAdapter = {
   id: "agy",
   displayName: "agy",
   getDefaultConfigPath: getDefaultAgyConfigPath,
+  getConfigPath: getAgyConfigPath,
   loadConfig: loadAgyConfig,
   saveConfig: saveAgyConfig,
   getServers: getAgyServers,
@@ -501,4 +569,5 @@ export const agyAdapter: AgentAdapter = {
   removeServerConfig: removeAgyServerConfig,
   validateRawConfig: validateAgyRawConfig,
   getSkillsDir: getAgySkillsDir,
+  getHooksPaths: getAgyHooksPaths,
 };

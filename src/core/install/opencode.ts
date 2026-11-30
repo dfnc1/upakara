@@ -7,6 +7,7 @@ import { buildResolvedServerSpec } from "./agy.js";
 import type {
   AgentAdapter,
   AgentMcpServerConfig,
+  InstallScope,
   McpConfigFile,
   OpenCodeLocalConfig,
   OpenCodeMcpServerConfig,
@@ -24,6 +25,21 @@ export function getDefaultOpenCodeConfigPath(): string {
     return process.env.OPENCODE_CONFIG_PATH;
   }
   return path.join(os.homedir(), ".config", "opencode", "opencode.json");
+}
+
+/**
+ * Resolves the MCP config path for OpenCode:
+ * - global:  ~/.config/opencode/opencode.json
+ * - project: <workspace>/opencode.json
+ */
+export function getOpenCodeConfigPath(
+  scope: InstallScope = "global",
+  workspaceDir: string = process.cwd()
+): string {
+  if (scope === "project") {
+    return path.join(workspaceDir, "opencode.json");
+  }
+  return getDefaultOpenCodeConfigPath();
 }
 
 function isLegacyOpenCodeServerEntry(value: unknown): value is OpenCodeMcpServerConfig {
@@ -238,7 +254,7 @@ export async function saveOpenCodeConfig(
 
 export function getOpenCodeSkillsDir(
   workspaceDir: string = process.cwd(),
-  scope: "project" | "global" = "project"
+  scope: InstallScope = "project"
 ): string {
   if (scope === "global") {
     if (process.env.OPENCODE_GLOBAL_SKILLS_DIR) {
@@ -249,10 +265,16 @@ export function getOpenCodeSkillsDir(
   return path.join(workspaceDir, ".opencode", "skills");
 }
 
+export function getOpenCodeHooksPaths(): string[] {
+  // OpenCode uses programmatic JS/TS plugins rather than JSON shell hook configs
+  return [];
+}
+
 export const openCodeAdapter: AgentAdapter = {
   id: "opencode",
   displayName: "OpenCode",
   getDefaultConfigPath: getDefaultOpenCodeConfigPath,
+  getConfigPath: getOpenCodeConfigPath,
   loadConfig: loadOpenCodeConfig,
   saveConfig: saveOpenCodeConfig,
   getServers: getOpenCodeServers,
@@ -261,4 +283,5 @@ export const openCodeAdapter: AgentAdapter = {
   removeServerConfig: removeOpenCodeServerConfig,
   validateRawConfig: validateOpenCodeRawConfig,
   getSkillsDir: getOpenCodeSkillsDir,
+  getHooksPaths: getOpenCodeHooksPaths,
 };

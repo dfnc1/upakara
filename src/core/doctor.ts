@@ -5,7 +5,13 @@ import { getCacheFilePath, isCacheValid, loadCache } from "./cache.js";
 import { pathExists, readFileSafe } from "./detect/rules.js";
 import { getAgentAdapter } from "./install/adapter.js";
 import { validateSkillSlug } from "./install/security.js";
-import { type AgentMcpServerConfig, normalizeMcpEntry } from "./install/types.js";
+import {
+  type AgentAdapter,
+  type AgentMcpServerConfig,
+  extractEnvTemplateVars,
+  normalizeMcpEntry,
+  type SupportedAgent,
+} from "./install/types.js";
 import { parseSkillMarkdown } from "./skills/parser.js";
 
 export type DoctorStatus = "ok" | "warn" | "error";
@@ -26,7 +32,7 @@ export interface DoctorSummary {
 }
 
 export interface DoctorReport {
-  agent: "agy" | "opencode";
+  agent: SupportedAgent;
   configPath: string;
   checks: DoctorCheck[];
   summary: DoctorSummary;
@@ -34,6 +40,7 @@ export interface DoctorReport {
 
 export interface DoctorOptions {
   agent?: string;
+  scope?: "all" | "project" | "global";
   configPath?: string;
   workspaceDir?: string;
   projectSkillsDir?: string;
@@ -44,18 +51,6 @@ export interface DoctorOptions {
 }
 
 const PLACEHOLDER_ARG_PATTERN = /^<[^>]+>$/;
-const ENV_TEMPLATE_GLOBAL_PATTERN = /\$\{([A-Za-z0-9_]+)\}|\{env:([A-Za-z0-9_]+)\}/g;
-
-function extractEnvTemplateVars(text: string): string[] {
-  const vars: string[] = [];
-  for (const match of text.matchAll(ENV_TEMPLATE_GLOBAL_PATTERN)) {
-    const varName = match[1] || match[2];
-    if (varName) {
-      vars.push(varName);
-    }
-  }
-  return vars;
-}
 
 function isLocalHost(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
@@ -167,69 +162,86 @@ async function checkSkillsDirectory(
   }
 }
 
-/**
- * Runs diagnostic checks across agent MCP configuration, runtimes, env vars, skills, and cache.
- */
-export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
-  const adapter = getAgentAdapter(options.agent || "agy");
-  const configPath = options.configPath || adapter.getDefaultConfigPath();
-  const env = options.env || process.env;
-  const checkCmd =
-    options.commandExistsFn || ((cmd: string) => commandExistsOnPath(cmd, env.PATH));
-  const checks: DoctorCheck[] = [];
-
-  // 1. Check MCP configuration file syntax and shape
+async function checkMcpConfigFile(
+  adapter: AgentAdapter,
+  targetPath: string,
+  idPrefix: string,
+  env: Record<string, string | undefined>,
+  checkCmd: (cmd: string) => Promise<boolean>,
+  checks: DoctorCheck[]
+): Promise<void> {
   let parsedServers: Record<string, AgentMcpServerConfig> = {};
-  const configExists = await pathExists(configPath);
+  const configExists = await pathExists(targetPath);
+
   if (!configExists) {
     checks.push({
-      id: "config-missing",
+      id: `${idPrefix}config-missing`,
       category: "config",
       status: "warn",
-      target: configPath,
+      target: targetPath,
       message: `${adapter.displayName} MCP config file does not exist yet.`,
       hint: "Run `upakara scan --interactive` or `upakara install <server>` to configure tools.",
     });
-  } else {
-    try {
-      const raw = await fs.readFile(configPath, "utf-8");
-      const parsed = JSON.parse(raw) as unknown;
-      const validation = adapter.validateRawConfig(parsed);
-      if (!validation.valid) {
-        checks.push({
-          id: "config-invalid-schema",
-          category: "config",
-          status: "error",
-          target: configPath,
-          message: `Invalid MCP config structure in ${configPath} (${validation.reason || "invalid schema"}).`,
-        });
-      } else {
-        checks.push({
-          id: "config-valid",
-          category: "config",
-          status: "ok",
-          target: configPath,
-          message: `${adapter.displayName} MCP config JSON is valid.`,
-        });
-        parsedServers = validation.servers || {};
-      }
-    } catch (err: unknown) {
+    return;
+  }
+
+  try {
+    const raw = await fs.readFile(targetPath, "utf-8");
+    const parsed = JSON.parse(raw) as unknown;
+    const validation = adapter.validateRawConfig(parsed);
+    if (!validation.valid) {
       checks.push({
-        id: "config-invalid-json",
+        id: `${idPrefix}config-invalid-schema`,
         category: "config",
         status: "error",
-        target: configPath,
-        message: `Failed to parse JSON in ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
-        hint: "Fix the JSON syntax or restore from a .bak backup file.",
+        target: targetPath,
+        message: `Invalid MCP config structure in ${targetPath} (${validation.reason || "invalid schema"}).`,
+      });
+      return;
+    }
+    checks.push({
+      id: `${idPrefix}config-valid`,
+      category: "config",
+      status: "ok",
+      target: targetPath,
+      message: `${adapter.displayName} MCP config JSON is valid (${targetPath}).`,
+    });
+    parsedServers = validation.servers || {};
+  } catch (err: unknown) {
+    checks.push({
+      id: `${idPrefix}config-invalid-json`,
+      category: "config",
+      status: "error",
+      target: targetPath,
+      message: `Failed to parse JSON in ${targetPath}: ${err instanceof Error ? err.message : String(err)}`,
+      hint: "Fix the JSON syntax or restore from a .bak backup file.",
+    });
+    return;
+  }
+
+  // If this is an agy plugin mcp_config.json, verify sibling plugin.json exists
+  if (
+    adapter.id === "agy" &&
+    path.basename(targetPath) === "mcp_config.json" &&
+    path.basename(path.dirname(path.dirname(targetPath))) === "plugins"
+  ) {
+    const pluginManifestPath = path.join(path.dirname(targetPath), "plugin.json");
+    if (!(await pathExists(pluginManifestPath))) {
+      checks.push({
+        id: `${idPrefix}plugin-manifest-missing`,
+        category: "config",
+        status: "warn",
+        target: pluginManifestPath,
+        message: `Antigravity plugin directory is missing plugin.json (${pluginManifestPath}).`,
+        hint: 'Add {"name": "upakara"} to plugin.json so agy discovers this project plugin.',
       });
     }
   }
 
-  // 2. Validate each configured MCP server
   for (const [serverKey, entry] of Object.entries(parsedServers)) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       checks.push({
-        id: `mcp-invalid-${serverKey}`,
+        id: `${idPrefix}mcp-invalid-${serverKey}`,
         category: "mcp",
         status: "error",
         target: serverKey,
@@ -241,7 +253,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     const normalized = normalizeMcpEntry(entry);
     if (!normalized) {
       checks.push({
-        id: `mcp-incomplete-${serverKey}`,
+        id: `${idPrefix}mcp-incomplete-${serverKey}`,
         category: "mcp",
         status: "error",
         target: serverKey,
@@ -256,7 +268,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       if (!env[varName]) {
         warnedEnvVars.add(varName);
         checks.push({
-          id: `mcp-env-unset-${serverKey}-${varName}`,
+          id: `${idPrefix}mcp-env-unset-${serverKey}-${varName}`,
           category: "mcp",
           status: "warn",
           target: serverKey,
@@ -271,7 +283,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         const parsedUrl = new URL(normalized.url);
         if (parsedUrl.protocol === "http:" && !isLocalHost(parsedUrl.hostname)) {
           checks.push({
-            id: `mcp-http-${serverKey}`,
+            id: `${idPrefix}mcp-http-${serverKey}`,
             category: "mcp",
             status: "warn",
             target: serverKey,
@@ -280,7 +292,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
           });
         } else {
           checks.push({
-            id: `mcp-remote-ok-${serverKey}`,
+            id: `${idPrefix}mcp-remote-ok-${serverKey}`,
             category: "mcp",
             status: "ok",
             target: serverKey,
@@ -289,7 +301,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         }
       } catch {
         checks.push({
-          id: `mcp-url-invalid-${serverKey}`,
+          id: `${idPrefix}mcp-url-invalid-${serverKey}`,
           category: "mcp",
           status: "error",
           target: serverKey,
@@ -312,7 +324,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       const available = await checkCmd(normalized.command);
       if (available) {
         checks.push({
-          id: `mcp-cmd-ok-${serverKey}`,
+          id: `${idPrefix}mcp-cmd-ok-${serverKey}`,
           category: "mcp",
           status: "ok",
           target: serverKey,
@@ -320,7 +332,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         });
       } else {
         checks.push({
-          id: `mcp-cmd-missing-${serverKey}`,
+          id: `${idPrefix}mcp-cmd-missing-${serverKey}`,
           category: "mcp",
           status: "error",
           target: serverKey,
@@ -333,12 +345,12 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       const placeholders = args.filter((arg) => PLACEHOLDER_ARG_PATTERN.test(arg));
       if (placeholders.length > 0) {
         checks.push({
-          id: `mcp-placeholder-${serverKey}`,
+          id: `${idPrefix}mcp-placeholder-${serverKey}`,
           category: "mcp",
           status: "warn",
           target: serverKey,
           message: `MCP "${serverKey}" contains unfilled argument placeholder(s): ${placeholders.join(", ")}.`,
-          hint: `Update ${configPath} with concrete values before running ${adapter.displayName}.`,
+          hint: `Update ${targetPath} with concrete values before running ${adapter.displayName}.`,
         });
       }
 
@@ -358,18 +370,71 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       }
     }
   }
+}
+
+/**
+ * Runs diagnostic checks across agent MCP configuration (project & global),
+ * runtimes, env vars, skills, and cache.
+ */
+export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
+  const adapter = getAgentAdapter(options.agent || "agy");
+  const scope = options.scope || "all";
+  const workspaceDir = options.workspaceDir || process.cwd();
+  const env = options.env || process.env;
+  const checkCmd =
+    options.commandExistsFn || ((cmd: string) => commandExistsOnPath(cmd, env.PATH));
+  const checks: DoctorCheck[] = [];
+
+  const primaryConfigPath =
+    options.configPath ||
+    adapter.getConfigPath(scope === "project" ? "project" : "global", workspaceDir);
+
+  // 1 & 2. Check MCP config files and server entries
+  if (options.configPath) {
+    await checkMcpConfigFile(adapter, options.configPath, "", env, checkCmd, checks);
+  } else {
+    if (scope === "project") {
+      await checkMcpConfigFile(
+        adapter,
+        adapter.getConfigPath("project", workspaceDir),
+        "",
+        env,
+        checkCmd,
+        checks
+      );
+    } else if (scope === "global") {
+      await checkMcpConfigFile(
+        adapter,
+        adapter.getConfigPath("global", workspaceDir),
+        "",
+        env,
+        checkCmd,
+        checks
+      );
+    } else {
+      const projectPath = adapter.getConfigPath("project", workspaceDir);
+      const globalPath = adapter.getConfigPath("global", workspaceDir);
+      const hasProjectConfig = await pathExists(projectPath);
+
+      if (hasProjectConfig) {
+        await checkMcpConfigFile(adapter, projectPath, "project-", env, checkCmd, checks);
+      }
+      await checkMcpConfigFile(adapter, globalPath, "", env, checkCmd, checks);
+    }
+  }
 
   // 3. Check installed skills
   const isIsolatedTest = Boolean(options.configPath);
-  const workspaceDir = options.workspaceDir || process.cwd();
   const projectSkillsDir =
     options.projectSkillsDir ??
     (options.configPath && !options.workspaceDir
       ? path.join(path.dirname(options.configPath), "skills")
-      : adapter.getSkillsDir(workspaceDir, "project"));
+      : scope === "global"
+        ? ""
+        : adapter.getSkillsDir(workspaceDir, "project"));
   const globalSkillsDir =
     options.globalSkillsDir ??
-    (isIsolatedTest ? "" : adapter.getSkillsDir(workspaceDir, "global"));
+    (isIsolatedTest || scope === "project" ? "" : adapter.getSkillsDir(workspaceDir, "global"));
 
   await checkSkillsDirectory(projectSkillsDir, "project", checks);
   await checkSkillsDirectory(globalSkillsDir, "global", checks);
@@ -422,7 +487,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
 
   return {
     agent: adapter.id,
-    configPath,
+    configPath: primaryConfigPath,
     checks,
     summary,
   };

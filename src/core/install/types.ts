@@ -1,12 +1,18 @@
 import type { ServerManifest } from "../types.js";
 
+export type SupportedAgent = "agy" | "opencode" | "claude" | "cursor";
+export type InstallScope = "project" | "global";
+export type EnvTemplateSyntax = "dollar" | "opencode" | "cursor";
+
 export interface StdioConfig {
+  type?: "stdio";
   command: string;
   args?: string[];
   env?: Record<string, string>;
 }
 
 export interface RemoteConfig {
+  type?: "http" | "sse" | "streamable-http";
   url: string;
   headers?: Record<string, string>;
 }
@@ -52,9 +58,27 @@ export interface NormalizedMcpEntry {
   headers?: Record<string, string>;
 }
 
+const ENV_TEMPLATE_GLOBAL_PATTERN =
+  /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}|\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
 /**
- * Normalizes either an agy (mcpServers) or OpenCode (mcp.servers) server entry
- * into a common inspection representation.
+ * Extracts referenced environment variable names across agy/Claude (${VAR}),
+ * OpenCode ({env:VAR}), and Cursor (${env:VAR}) template syntaxes.
+ */
+export function extractEnvTemplateVars(text: string): string[] {
+  const vars: string[] = [];
+  for (const match of text.matchAll(ENV_TEMPLATE_GLOBAL_PATTERN)) {
+    const varName = match[1] || match[2];
+    if (varName) {
+      vars.push(varName);
+    }
+  }
+  return vars;
+}
+
+/**
+ * Normalizes an agy, OpenCode, Claude Code, or Cursor server entry into a
+ * common inspection representation.
  */
 export function normalizeMcpEntry(entry: unknown): NormalizedMcpEntry | null {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
@@ -82,19 +106,7 @@ export function normalizeMcpEntry(entry: unknown): NormalizedMcpEntry | null {
     };
   }
 
-  // OpenCode native remote format: { type: "remote", url: "...", headers?: {...} }
-  if (record.type === "remote" && typeof record.url === "string") {
-    return {
-      transport: "remote",
-      url: record.url,
-      headers:
-        record.headers && typeof record.headers === "object" && !Array.isArray(record.headers)
-          ? (record.headers as Record<string, string>)
-          : undefined,
-    };
-  }
-
-  // Standard remote format: { url: "...", headers?: {...} }
+  // OpenCode or Claude/standard remote format
   if (typeof record.url === "string") {
     return {
       transport: "remote",
@@ -106,7 +118,7 @@ export function normalizeMcpEntry(entry: unknown): NormalizedMcpEntry | null {
     };
   }
 
-  // Standard stdio format: { command: "...", args?: [...], env?: {...} }
+  // Standard stdio format (agy, Claude Code, Cursor): { command: "...", args?: [...], env?: {...} }
   if (typeof record.command === "string") {
     const args = Array.isArray(record.args)
       ? record.args.filter((arg): arg is string => typeof arg === "string")
@@ -126,9 +138,10 @@ export function normalizeMcpEntry(entry: unknown): NormalizedMcpEntry | null {
 }
 
 export interface AgentAdapter {
-  readonly id: "agy" | "opencode";
+  readonly id: SupportedAgent;
   readonly displayName: string;
   getDefaultConfigPath(): string;
+  getConfigPath(scope?: InstallScope, workspaceDir?: string): string;
   loadConfig(customPath?: string): Promise<McpConfigFile>;
   saveConfig(config: McpConfigFile, customPath?: string): Promise<string>;
   getServers(config: McpConfigFile): Record<string, AgentMcpServerConfig>;
@@ -150,5 +163,6 @@ export interface AgentAdapter {
     reason?: string;
     servers?: Record<string, AgentMcpServerConfig>;
   };
-  getSkillsDir(workspaceDir?: string, scope?: "project" | "global"): string;
+  getSkillsDir(workspaceDir?: string, scope?: InstallScope): string;
+  getHooksPaths(workspaceDir?: string, scope?: InstallScope | "all"): string[];
 }

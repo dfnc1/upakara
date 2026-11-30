@@ -1,3 +1,4 @@
+import path from "node:path";
 import { confirm, isCancel } from "@clack/prompts";
 import pc from "picocolors";
 import { loadCache } from "../../core/cache.js";
@@ -153,14 +154,20 @@ export async function installCommand(
 
   // 2. Generate configuration snippet for target agent
   const { key, config } = adapter.buildServerConfig(manifest);
-  const targetConfigPath = options.configPath || adapter.getDefaultConfigPath();
+  const mcpScope = options.scope || "global";
+  const workspaceDir = options.workspaceDir || process.cwd();
+  const targetConfigPath = options.configPath || adapter.getConfigPath(mcpScope, workspaceDir);
   const currentConfig = await adapter.loadConfig(targetConfigPath);
   const existingEntry = adapter.getServers(currentConfig)[key];
 
   log("");
   log(pc.bold(`Preparing to install ${pc.cyan(manifest.name)} into ${adapter.displayName}:`));
   log(`  ${pc.dim("Target agent:")}  ${adapter.displayName}`);
+  log(`  ${pc.dim("Install scope:")} ${mcpScope}`);
   log(`  ${pc.dim("Config file:")}   ${targetConfigPath}`);
+  if (adapter.id === "agy" && mcpScope === "project" && !options.configPath) {
+    log(`  ${pc.dim("Plugin dir:")}    ${path.dirname(targetConfigPath)} (ensures plugin.json)`);
+  }
   log(`  ${pc.dim("Server key:")}    ${key}`);
   log("");
   log(pc.bold("Configuration diff:"));

@@ -70,29 +70,50 @@ export async function uninstallCommand(
     });
   }
 
-  const targetConfigPath = options.configPath || adapter.getDefaultConfigPath();
-  const currentConfig = await adapter.loadConfig(targetConfigPath);
-  const configuredServers = adapter.getServers(currentConfig);
+  const workspaceDir = options.workspaceDir || process.cwd();
 
-  // Match direct key, generated collision-safe key, or base name
-  let serverKey = trimmed;
-  if (!configuredServers[serverKey]) {
+  const findMatchingServerKey = (
+    servers: Record<string, unknown>,
+    inputName: string
+  ): string | null => {
+    if (servers[inputName]) return inputName;
     const generatedKey = generateServerKey({
-      name: trimmed,
+      name: inputName,
       version: "0.0.0",
       description: "",
     });
-    if (configuredServers[generatedKey]) {
-      serverKey = generatedKey;
-    } else {
-      const candidateBase = trimmed.split("/").pop() || trimmed;
-      if (configuredServers[candidateBase]) {
-        serverKey = candidateBase;
+    if (servers[generatedKey]) return generatedKey;
+    const candidateBase = inputName.split("/").pop() || inputName;
+    if (servers[candidateBase]) return candidateBase;
+    return null;
+  };
+
+  let targetConfigPath: string;
+  if (options.configPath) {
+    targetConfigPath = options.configPath;
+  } else if (options.scope) {
+    targetConfigPath = adapter.getConfigPath(options.scope, workspaceDir);
+  } else {
+    // Auto-detect project config first if it contains the server, otherwise fall back to global
+    const projectPath = adapter.getConfigPath("project", workspaceDir);
+    if (await pathExists(projectPath)) {
+      const projectCfg = await adapter.loadConfig(projectPath);
+      if (findMatchingServerKey(adapter.getServers(projectCfg), trimmed)) {
+        targetConfigPath = projectPath;
+      } else {
+        targetConfigPath = adapter.getConfigPath("global", workspaceDir);
       }
+    } else {
+      targetConfigPath = adapter.getConfigPath("global", workspaceDir);
     }
   }
 
-  const existingEntry = configuredServers[serverKey];
+  const currentConfig = await adapter.loadConfig(targetConfigPath);
+  const configuredServers = adapter.getServers(currentConfig);
+
+  const matchedKey = findMatchingServerKey(configuredServers, trimmed);
+  const serverKey = matchedKey || trimmed;
+  const existingEntry = matchedKey ? configuredServers[matchedKey] : undefined;
   if (!existingEntry) {
     // Fallback: check if an installed skill matches the unprefixed name
     if (validateSkillSlug(skillIdentifier).valid) {
