@@ -51,6 +51,7 @@ describe("Upakara embedded MCP server", () => {
       "upakara_search",
       "upakara_info",
       "upakara_doctor",
+      "upakara_audit",
     ]);
   });
 
@@ -172,6 +173,25 @@ describe("Upakara embedded MCP server", () => {
     const doctorPayload = JSON.parse(doctorRes.result.content[0].text);
     expect(doctorPayload.agent).toBe("agy");
     expect(doctorPayload.summary.error).toBe(0);
+
+    const auditRes = JSON.parse(
+      (await handleMcpMessage(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 14,
+          method: "tools/call",
+          params: {
+            name: "upakara_audit",
+            arguments: { agent: "agy", target: "skill:database-architect", offline: true },
+          },
+        }),
+        ctx
+      ))!
+    );
+    const auditPayload = JSON.parse(auditRes.result.content[0].text);
+    expect(auditPayload.agent).toBe("agy");
+    expect(auditPayload.summary.critical).toBe(0);
+    expect(auditPayload.summary.high).toBe(0);
   });
 
   it("returns JSON-RPC error codes for invalid JSON, invalid request, and unknown method", async () => {

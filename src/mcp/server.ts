@@ -1,5 +1,6 @@
 import readline from "node:readline";
 import { z } from "zod";
+import { runAudit } from "../core/audit.js";
 import { loadCache } from "../core/cache.js";
 import { scanWorkspace } from "../core/detect/scanner.js";
 import { type DoctorOptions, runDoctor } from "../core/doctor.js";
@@ -120,12 +121,51 @@ const TOOL_DEFINITIONS: ToolDefinition[] = [
       properties: {
         agent: {
           type: "string",
-          enum: ["agy", "opencode"],
+          enum: ["agy", "opencode", "claude", "cursor"],
           description: "Target coding agent to diagnose (default: 'agy').",
+        },
+        scope: {
+          type: "string",
+          enum: ["all", "project", "global"],
+          description: "Config and skill scope to check (default: 'all').",
         },
         workspaceDir: {
           type: "string",
-          description: "Project workspace directory for project-scoped skills checks.",
+          description: "Project workspace directory for project-scoped checks.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "upakara_audit",
+    description:
+      "Run a read-only security audit on configured MCP servers, installed agent skills (including bundled scripts), agent hooks, or a specific target path/identifier.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        agent: {
+          type: "string",
+          enum: ["agy", "opencode", "claude", "cursor"],
+          description: "Target coding agent to audit (default: 'agy').",
+        },
+        scope: {
+          type: "string",
+          enum: ["all", "project", "global"],
+          description: "Scope to audit (default: 'all').",
+        },
+        target: {
+          type: "string",
+          description:
+            "Optional local path, skill identifier (skill:<name>), or MCP server name to audit directly.",
+        },
+        offline: {
+          type: "boolean",
+          description: "Skip online npm registry supply-chain checks (default: false).",
+        },
+        workspaceDir: {
+          type: "string",
+          description: "Project workspace directory for project-scoped checks.",
         },
       },
       additionalProperties: false,
@@ -147,7 +187,16 @@ const InfoArgsSchema = z.object({
 });
 
 const DoctorArgsSchema = z.object({
-  agent: z.enum(["agy", "opencode"]).optional().default("agy"),
+  agent: z.enum(["agy", "opencode", "claude", "cursor"]).optional().default("agy"),
+  scope: z.enum(["all", "project", "global"]).optional().default("all"),
+  workspaceDir: z.string().optional(),
+});
+
+const AuditArgsSchema = z.object({
+  agent: z.enum(["agy", "opencode", "claude", "cursor"]).optional().default("agy"),
+  scope: z.enum(["all", "project", "global"]).optional().default("all"),
+  target: z.string().optional(),
+  offline: z.boolean().optional().default(false),
   workspaceDir: z.string().optional(),
 });
 
@@ -331,6 +380,7 @@ async function callTool(
       }
       const report = await runDoctor({
         agent: parsed.data.agent,
+        scope: parsed.data.scope,
         workspaceDir: parsed.data.workspaceDir || context.workspaceDir,
         configPath: context.configPath,
         projectSkillsDir: context.projectSkillsDir,
@@ -338,6 +388,28 @@ async function callTool(
         cachePath: context.cachePath,
         env: context.env,
         commandExistsFn: context.commandExistsFn,
+      });
+      return makeToolResult(report);
+    }
+
+    case "upakara_audit": {
+      const parsed = AuditArgsSchema.safeParse(rawArgs);
+      if (!parsed.success) {
+        return makeToolResult(`Invalid arguments for upakara_audit: ${parsed.error.message}`, true);
+      }
+      const report = await runAudit({
+        agent: parsed.data.agent,
+        scope: parsed.data.scope,
+        target: parsed.data.target,
+        offline: parsed.data.offline,
+        workspaceDir: parsed.data.workspaceDir || context.workspaceDir,
+        configPath: context.configPath,
+        projectSkillsDir: context.projectSkillsDir,
+        globalSkillsDir: context.globalSkillsDir,
+        cachePath: context.cachePath,
+        baseUrl: context.baseUrl,
+        timeoutMs: context.timeoutMs,
+        fetchFn: context.fetchFn,
       });
       return makeToolResult(report);
     }
