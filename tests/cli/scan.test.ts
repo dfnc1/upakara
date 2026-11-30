@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { scanCommand } from "../../src/cli/commands/scan.js";
 
@@ -112,7 +113,7 @@ describe("CLI scanCommand", () => {
     });
 
     expect(code).toBe(0);
-    const output = stdout.join("\n");
+    const output = stripVTControlCharacters(stdout.join("\n"));
     expect(output).toContain("Preparing to install io.github.contextflo/postgres-mcp into agy");
     expect(output).toContain("Installation cancelled.");
   });

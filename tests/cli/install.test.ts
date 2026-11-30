@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { installCommand } from "../../src/cli/commands/install.js";
 import { loadAgyConfig } from "../../src/core/install/agy.js";
@@ -332,7 +333,7 @@ describe("CLI installCommand", () => {
     });
 
     expect(remoteCode).toBe(0);
-    const remoteText = remoteOut.join("\n");
+    const remoteText = stripVTControlCharacters(remoteOut.join("\n"));
     expect(remoteText).toContain("Server key:    cloudflare-mcp");
     expect(remoteText).toContain("Remote Auth Headers:");
     expect(remoteText).toContain("Authorization");
