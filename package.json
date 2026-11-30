@@ -1,7 +1,7 @@
 {
   "name": "upakara",
   "version": "0.1.0",
-  "description": "Detect and install the MCP servers and agent skills your project needs.",
+  "description": "Detect, audit, and safely install project-scoped MCP servers and agent skills for your AI coding agent.",
   "type": "module",
   "bin": {
     "upakara": "dist/index.js",
@@ -40,7 +40,10 @@
     "cli",
     "ai-agents",
     "antigravity",
-    "opencode"
+    "opencode",
+    "claude-code",
+    "cursor",
+    "security-audit"
   ],
   "author": "Upakara Contributors",
   "repository": {

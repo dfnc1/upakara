@@ -74,7 +74,11 @@ Antigravity supports two MCP transport types: **Stdio** and **Streamable HTTP**.
 | **Global / Machine** | `~/.gemini/config/skills/<skill-name>/` |
 | **Workspace / Project** | `.agents/skills/<skill-name>/` (also `.agent/`, `_agents/`, `_agent/`) |
 
-*(Note: For `--agent opencode`, Upakara writes OpenCode-native MCP entries to `~/.config/opencode/opencode.json` under `mcp.servers.<key>` using `type: "local" | "remote"`, array `command`, `environment`, and `{env:VAR}` templates per `https://opencode.ai/config.json`, while preserving other top-level settings; skills are stored in `.opencode/skills/<skill-name>/` or `~/.config/opencode/skills/<skill-name>/`.)*
+*(Note: Upakara supports 4 agents across both project and global scopes:*
+- *`agy`: global `~/.gemini/config/mcp_config.json`, project native plugin `.agents/plugins/upakara/mcp_config.json` (auto-creating sibling `plugin.json`), skills `.agents/skills/<name>/` and `~/.gemini/config/skills/<name>/`, env syntax `${VAR}`.*
+- *`opencode`: global `~/.config/opencode/opencode.json`, project `opencode.json` (`mcp.servers`, `type: "local"|"remote"`, array `command`, `environment`), skills `.opencode/skills/<name>/` and `~/.config/opencode/skills/<name>/`, env syntax `{env:VAR}`.*
+- *`claude`: global `~/.claude.json` (preserving unrelated fields), project `.mcp.json` (`mcpServers`, explicit `type: "stdio"|"http"|"sse"`), skills `.claude/skills/<name>/` and `~/.claude/skills/<name>/`, env syntax `${VAR}`.*
+- *`cursor`: global `~/.cursor/mcp.json`, project `.cursor/mcp.json` (`mcpServers`), skills `.cursor/skills/<name>/` and `~/.cursor/skills/<name>/`, env syntax `${env:VAR}`.)*
 
 ### Skill Layout Requirements
 ```text

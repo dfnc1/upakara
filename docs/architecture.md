@@ -44,6 +44,7 @@ Detect       Install        Sources
 src/
 ├── cli/                        # Thin CLI handlers; handles terminal I/O only
 │   ├── commands/
+│   │   ├── audit.ts
 │   │   ├── doctor.ts
 │   │   ├── info.ts
 │   │   ├── install.ts
@@ -56,6 +57,7 @@ src/
 │   ├── format.ts
 │   └── index.ts                # Commander program entry point
 ├── core/                       # Pure TypeScript business logic (no CLI prompt coupling)
+│   ├── audit.ts                # Security audit engine (MCP, full skills, hooks, npm supply-chain)
 │   ├── cache.ts                # Cache reading, writing, TTL validation, and diffing
 │   ├── doctor.ts               # Diagnostic checks across config, PATH, env, skills, cache
 │   ├── types.ts                # Shared TypeScript interfaces & Zod schemas
@@ -70,16 +72,18 @@ src/
 │   │   ├── rules.ts            # Deterministic signal matching table (14 rules)
 │   │   └── scanner.ts          # Project scanner runner with deduplication
 │   └── install/
-│       ├── adapter.ts          # AgentAdapter registry (agy, opencode)
-│       ├── agy.ts              # Antigravity CLI config & skill path adapter
-│       ├── opencode.ts         # OpenCode config & skill path adapter
+│       ├── adapter.ts          # AgentAdapter registry (agy, opencode, claude, cursor)
+│       ├── agy.ts              # Antigravity CLI config, project plugin & skill adapter
+│       ├── claude.ts           # Claude Code (.mcp.json / ~/.claude.json) adapter
+│       ├── cursor.ts           # Cursor (.cursor/mcp.json, ${env:VAR}) adapter
+│       ├── opencode.ts         # OpenCode (opencode.json, mcp.servers) adapter
 │       ├── skill.ts            # Skill installer, lister, and uninstaller
-│       ├── security.ts         # Slug traversal guard, risk scanner, 2MB HTTP cap
+│       ├── security.ts         # Slug traversal guard, risk scanner, streaming 2MB HTTP cap
 │       ├── backup.ts           # Config/skill backup helper with timestamping
 │       ├── diff.ts             # JSON diff calculator for review display
 │       └── types.ts
 └── mcp/                        # Read-only stdio JSON-RPC MCP server wrapper
-    └── server.ts               # Exposes upakara_scan, _search, _info, _doctor
+    └── server.ts               # Exposes upakara_scan, _search, _info, _doctor, _audit
 ```
 
 ---

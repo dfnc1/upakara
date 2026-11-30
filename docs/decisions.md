@@ -23,6 +23,10 @@
   - Aligned `openCodeAdapter` (`src/core/install/opencode.ts`) with OpenCode's official `https://opencode.ai/config.json` schema: targets `~/.config/opencode/opencode.json`, writes under `mcp.servers.<key>` (`type: "local" | "remote"`, array `command`, `environment`, `headers`, `{env:VAR}` templates), preserves non-MCP fields, and remains backward-compatible with legacy `mcp.<key>` reads/removals.
   - Fixed generic `/mcp` server key collisions in `generateServerKey()` (`com.supabase/mcp` -> `supabase-mcp`, `com.cloudflare.mcp/mcp` -> `cloudflare-mcp`).
   - Added remote `streamable-http` preference over legacy `sse`, remote auth `headers` generation & install display, OCI `-e VAR={placeholder}` Docker env forwarding (`-e VAR` + `env`/`environment` entry), streaming 2 MB HTTP body enforcement via `ReadableStream`, offline curated skill matching during `search` cache fallback, GitHub Actions CI, and npm package metadata.
+- v0.1.0 Multi-Agent, Project Plugin/Bundle & Security Audit Expansion (2026-11-30):
+  - Added verified `claude` (Claude Code: `.mcp.json` / `~/.claude.json`, `.claude/skills/`, explicit `type: "stdio"|"http"|"sse"`, `${VAR}`) and `cursor` (Cursor: `.cursor/mcp.json` / `~/.cursor/mcp.json`, `.cursor/skills/`, `${env:VAR}`) adapters alongside `agy` and `opencode`.
+  - Enabled `--scope project | global` for MCP installations across all 4 agents, automatically generating a native Antigravity plugin scaffold (`.agents/plugins/upakara/plugin.json` + `mcp_config.json`) when using `--agent agy --scope project`.
+  - Added `src/core/audit.ts`, `upakara audit [target]`, and read-only `upakara_audit` MCP tool covering plaintext secret detection, unpinned runtime versions, over-privileged flags, recursive skill directory inspection (`SKILL.md` + `scripts/` + `references/`), read-only hooks auditing (`hooks.json` / Claude `settings.json`), and optional Layer 2 npm supply-chain metadata checks.
 
 
 

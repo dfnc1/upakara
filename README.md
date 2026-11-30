@@ -1,7 +1,7 @@
 # Upakara (`upk`)
 
 > **"Prepare everything needed before the work begins."**  
-> A safe CLI assistant that detects which Model Context Protocol (MCP) servers and agent skills (`SKILL.md`) your project needs, and installs them into your AI coding agent (`agy` or `opencode`) after explicit confirmation.
+> Scan your repo, bundle project-scoped Model Context Protocol (MCP) servers & agent skills (`SKILL.md`) for your AI coding agent (`agy`, `opencode`, `claude`, `cursor`), and audit them safely before anything runs.
 
 ---
 
@@ -11,7 +11,8 @@
 - **Multi-Source Search (`search`)**: Searches both the official MCP Registry (with `--all` pagination and offline cache fallback) and Agent Skills (`SKILL.md` via GitHub + curated catalog), filterable via `--type`.
 - **Detailed Metadata (`info`)**: Displays runtime commands, package identifiers, required permissions, and environment variables (flagging secrets).
 - **New Tool Discovery (`new`)**: Tracks local registry snapshots and highlights tools published since your last check.
-- **Multi-Agent Support (`--agent`)**: Modular `AgentAdapter` architecture supporting **`agy`** (Google Antigravity CLI) and **`opencode`** (OpenCode).
+- **Multi-Agent & Project-Scoped Bundles (`--agent`, `--scope`)**: Modular `AgentAdapter` architecture supporting **`agy`** (Google Antigravity CLI, including native `.agents/plugins/upakara/` project plugins), **`opencode`** (OpenCode `opencode.json`), **`claude`** (Claude Code `.mcp.json` / `~/.claude.json`), and **`cursor`** (Cursor `.cursor/mcp.json`).
+- **Deterministic Security Audit (`audit`)**: Scans MCP configs for leaked plaintext secrets, unpinned versions (rug-pull risk), over-privileged flags, and npm `postinstall` hooks; recursively audits skill folders (`SKILL.md` + `scripts/` + `references/`) for prompt injection and exfiltration; and audits agent hook configs read-only.
 - **100% Safe Installer (`install` & `uninstall`)**:
   - Always displays an exact configuration diff or skill target preview.
   - Requires explicit `y/N` confirmation (defaults to `No`) for both MCP servers and skills.
@@ -117,9 +118,14 @@ Safely preview and install an MCP server or Agent Skill into your AI coding agen
 # Preview changes without modifying files
 upakara install io.github.contextflo/postgres-mcp --dry-run
 
-# Install MCP server into agy (default) or opencode
-upakara install io.github.contextflo/postgres-mcp --agent agy
-upakara install io.github.upstash/context7 --agent opencode
+# Install MCP server into a project-scoped bundle/plugin (recommended to avoid global tool bloat)
+upakara install io.github.contextflo/postgres-mcp --agent agy --scope project
+upakara install io.github.contextflo/postgres-mcp --agent claude --scope project
+upakara install io.github.upstash/context7 --agent opencode --scope project
+upakara install io.github.microsoft/playwright-mcp --agent cursor --scope project
+
+# Or install into global agent config
+upakara install io.github.contextflo/postgres-mcp --agent agy --scope global
 
 # Install an Agent Skill (project or global scope)
 upakara install skill:database-architect --agent agy --scope project
@@ -150,15 +156,28 @@ upakara list --json
 ```
 
 ### 8. `upakara doctor`
-Diagnose your agent setup: validates agent config JSON (`mcp_config.json` for `agy` or `opencode.json` for `opencode`), checks that `npx`/`uvx`/`docker` exist on `PATH`, flags unfilled `<arg>` placeholders and unset `${VAR}` / `{env:VAR}` environment variables (in `env`, `args`, and remote `headers`), checks installed skill manifests, and checks cache freshness:
+Diagnose your agent setup: validates agent config JSON (`mcp_config.json`, `opencode.json`, `.mcp.json`, or `mcp.json`), checks that `npx`/`uvx`/`docker` exist on `PATH`, flags unfilled `<arg>` placeholders and unset `${VAR}` / `{env:VAR}` / `${env:VAR}` environment variables (in `env`, `args`, and remote `headers`), checks installed skill manifests, and checks cache freshness:
 
 ```bash
 upakara doctor --agent agy
-upakara doctor --agent opencode --json
+upakara doctor --agent claude --scope project --json
 ```
 
-### 9. `upakara serve`
-Run Upakara as a **read-only** stdio MCP server (`upakara_scan`, `upakara_search`, `upakara_info`, `upakara_doctor`) so your AI coding agent can query project tool recommendations directly:
+### 9. `upakara audit [target]`
+Audit configured MCP servers, installed skill directories (`SKILL.md` + `scripts/` + `references/`), agent hook files (`hooks.json` / Claude `settings.json`), or any local skill/MCP target before installing. Detects plaintext secrets, unpinned versions, prompt injection, hidden HTML comments/Unicode, exfil endpoints, and npm lifecycle scripts (`preinstall`/`postinstall`):
+
+```bash
+# Audit all configured MCPs, skills, and hooks for an agent
+upakara audit --agent claude
+upakara audit --agent agy --offline --json
+
+# Audit a local skill directory or registry server before installing
+upakara audit ./path/to/untrusted-skill
+upakara audit io.github.contextflo/postgres-mcp
+```
+
+### 10. `upakara serve`
+Run Upakara as a **read-only** stdio MCP server (`upakara_scan`, `upakara_search`, `upakara_info`, `upakara_doctor`, `upakara_audit`) so your AI coding agent can query project tool recommendations and security audits directly:
 
 ```bash
 upakara serve
@@ -178,10 +197,12 @@ upakara serve
 
 ## Supported Target Agents
 
-| Agent | Flag | MCP Config Path | Project Skills Dir | Global Skills Dir |
-|---|---|---|---|---|
-| **Google Antigravity CLI (`agy`)** | `--agent agy` *(default)* | `~/.gemini/config/mcp_config.json` (`mcpServers`) | `.agents/skills/<name>/` | `~/.gemini/config/skills/<name>/` |
-| **OpenCode** | `--agent opencode` | `~/.config/opencode/opencode.json` (`mcp.servers`) | `.opencode/skills/<name>/` | `~/.config/opencode/skills/<name>/` |
+| Agent | Flag | Project MCP Config (`--scope project`) | Global MCP Config (`--scope global`) | Skills Dir (Project / Global) | Env Syntax |
+|---|---|---|---|---|---|
+| **Google Antigravity CLI (`agy`)** | `--agent agy` *(default)* | `.agents/plugins/upakara/mcp_config.json` *(+ `plugin.json`)* | `~/.gemini/config/mcp_config.json` | `.agents/skills/` · `~/.gemini/config/skills/` | `${VAR}` |
+| **OpenCode** | `--agent opencode` | `opencode.json` (`mcp.servers`) | `~/.config/opencode/opencode.json` | `.opencode/skills/` · `~/.config/opencode/skills/` | `{env:VAR}` |
+| **Claude Code** | `--agent claude` | `.mcp.json` (`mcpServers`) | `~/.claude.json` | `.claude/skills/` · `~/.claude/skills/` | `${VAR}` |
+| **Cursor** | `--agent cursor` | `.cursor/mcp.json` (`mcpServers`) | `~/.cursor/mcp.json` | `.cursor/skills/` · `~/.cursor/skills/` | `${env:VAR}` |
 
 ---
 
