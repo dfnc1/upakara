@@ -1,66 +1,55 @@
 # Upakara (`upk`)
 
-> **"Prepare everything needed before the work begins."**  
-> Scan your repo, bundle project-scoped Model Context Protocol (MCP) servers & agent skills (`SKILL.md`) for your AI coding agent (`agy`, `opencode`, `claude`, `cursor`, `codex`), and audit them safely before anything runs.
+[![CI](https://github.com/dfnc1/upakara/actions/workflows/ci.yml/badge.svg)](https://github.com/dfnc1/upakara/actions/workflows/ci.yml)
+[![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](package.json)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
----
+**"Prepare everything needed before the work begins."**
 
-## Features
+Upakara is a CLI and read-only MCP server that inspects your repository, audits Model Context Protocol (MCP) servers and agent skills (`SKILL.md`), and installs them into your AI coding agent after explicit confirmation.
 
-- **Unified Project Detection (`scan`)**: Inspects workspace files (`package.json`, framework configs, `Dockerfile`, `.github/`, `pyproject.toml`, `go.mod`, `Cargo.toml`, documents) and recommends matching **MCP servers** and **Agent Skills** together.
-- **Multi-Source Search (`search`)**: Searches both the official MCP Registry (with `--all` pagination and offline cache fallback) and Agent Skills (`SKILL.md` via GitHub + curated catalog), filterable via `--type`.
-- **Detailed Metadata (`info`)**: Displays runtime commands, package identifiers, required permissions, and environment variables (flagging secrets).
-- **New Tool Discovery (`new`)**: Tracks local registry snapshots and highlights tools published since your last check.
-- **Multi-Agent & Project-Scoped Bundles (`--agent`, `--scope`)**: Modular `AgentAdapter` architecture supporting **`agy`** (Google Antigravity CLI, including native `.agents/plugins/upakara/` project plugins), **`opencode`** (OpenCode `opencode.json`), **`claude`** (Claude Code `.mcp.json` / `~/.claude.json`), **`cursor`** (Cursor `.cursor/mcp.json`), and **`codex`** (OpenAI Codex CLI `.codex/config.toml` / `~/.codex/config.toml`).
-- **Deterministic Security Audit (`audit`)**: Scans MCP configs for leaked plaintext secrets, unpinned versions (rug-pull risk), over-privileged flags, and npm `postinstall` hooks; recursively audits skill folders (`SKILL.md` + `scripts/` + `references/`) for prompt injection and exfiltration; and audits agent hook configs read-only.
-- **100% Safe Installer (`install` & `uninstall`)**:
-  - Always displays an exact configuration diff or skill target preview.
-  - Requires explicit `y/N` confirmation (defaults to `No`) for both MCP servers and skills.
-  - Supports `--dry-run` for risk-free inspection.
-  - Automatically creates timestamped backups (`.bak`) before modifying existing agent configs or `SKILL.md` files.
-  - Never stores plain-text secrets; formats environment variables using `${VAR}` templates.
+Each coding agent stores MCP servers and skills in different paths, formats, and secret syntaxes (`mcp_config.json`, `opencode.json`, `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`). Installing everything globally adds tool noise to unrelated repositories, and third-party skills or MCP manifests can hide prompt injections, plaintext credentials, or unpinned packages. Upakara handles discovery, security auditing, and project-scoped installation from one command line.
 
 ---
 
 ## Quick Start
 
-Run directly via `npx` (no prior installation needed):
+Run directly with `npx` (Node 20+):
 
 ```bash
 npx upakara scan
 ```
 
-Or install globally:
+Or install globally to use `upakara` and the short alias `upk`:
 
 ```bash
 npm install -g upakara
-upakara --help
-# Short alias
 upk --help
+```
+
+Common commands on a repository:
+
+```bash
+# Detect matching MCP servers and agent skills for this repo
+upakara scan
+
+# Audit your current agent config, installed skills, and hooks
+upakara audit --agent claude
+
+# Preview and install into a project-scoped config (asks y/N before writing)
+upakara install io.github.contextflo/postgres-mcp --agent claude --scope project --dry-run
 ```
 
 ---
 
-## Commands
+## Example Output
 
-### 1. `upakara scan [dir]`
-Scans the current workspace (or specified directory) for project signals across 14 deterministic rules (PostgreSQL, Docker, GitHub, Redis, Document files, Web Frameworks like Next.js/Vite/Vue/Svelte/Astro, Python, Go, Rust, Playwright, Supabase, MongoDB, SQLite, and Cloudflare) and marks tools that are already installed:
+### Scanning a repository (`upakara scan`)
 
-```bash
-# Inspect recommendations
-upakara scan
+Upakara evaluates 14 deterministic file and dependency rules locally without sending your code to an LLM, then marks tools already configured in your agent.
 
-# Interactive onboarding: select and install both MCP servers and skills
-upakara scan --interactive --agent agy
-upakara scan -i --agent opencode --scope project
-
-# Preview interactive installations without writing files
-upakara scan -i --dry-run
-```
-
-*Example output:*
 ```text
-Scanning workspace: /home/user/my-project
+Scanning workspace: /home/user/my-app
 
 Detected 3 project signals (2 MCP, 1 Skill):
 
@@ -84,136 +73,222 @@ Detected 3 project signals (2 MCP, 1 Skill):
     Description: Database schema design, query optimization, and migration best practices.
 ```
 
-### 2. `upakara search <query>`
-Search official MCP servers and Agent Skills with offline cache fallback:
+### Auditing an existing setup (`upakara audit`)
+
+```text
+Upakara Security Audit (agy)
+Scanned: 3 MCP server(s), 7 skill(s), 0 hook(s) [offline]
+
+  [medium] [mcp] MCP "postgres-mcp" runs unpinned npm package "@contextflo/postgres-mcp" (rug-pull / drift risk).
+      Target: postgres-mcp (/home/user/.gemini/config/mcp_config.json)
+      Hint:   Pin an exact semver version (e.g. "@contextflo/postgres-mcp@1.2.3").
+
+Summary: 0 critical, 0 high, 1 medium, 0 info
+```
+
+`upakara audit` exits with status `1` when it finds any `critical` or `high` issue, so you can gate local scripts or CI checks on it.
+
+---
+
+## Supported Agents
+
+Pass `--agent <name>` (or `-a`) to target any supported agent, and `--scope project` or `--scope global` (or `-s`) to choose where files go. Using `--scope project` keeps repository tools isolated from the rest of your machine.
+
+| Agent | `--agent` | Project MCP Config (`--scope project`) | Global MCP Config (`--scope global`) | Skills Dir (Project / Global) | Secret Reference Syntax |
+|---|---|---|---|---|---|
+| **Google Antigravity CLI** | `agy` *(default)* | `.agents/plugins/upakara/mcp_config.json` *(auto-creates `plugin.json`)* | `~/.gemini/config/mcp_config.json` | `.agents/skills/` / `~/.gemini/config/skills/` | `${VAR}` |
+| **OpenCode** | `opencode` | `opencode.json` (`mcp.servers`) | `~/.config/opencode/opencode.json` | `.opencode/skills/` / `~/.config/opencode/skills/` | `{env:VAR}` |
+| **Claude Code** | `claude` | `.mcp.json` (`mcpServers`) | `~/.claude.json` | `.claude/skills/` / `~/.claude/skills/` | `${VAR}` |
+| **Cursor** | `cursor` | `.cursor/mcp.json` (`mcpServers`) | `~/.cursor/mcp.json` | `.cursor/skills/` / `~/.cursor/skills/` | `${env:VAR}` |
+| **OpenAI Codex CLI** | `codex` | `.codex/config.toml` (`[mcp_servers]`) | `~/.codex/config.toml` (`$CODEX_HOME`) | `.agents/skills/` / `~/.codex/skills/` | `env_vars`, `bearer_token_env_var`, `env_http_headers` |
+
+Aliases `antigravity`, `claude-code`, `codex-cli`, and `openai-codex` are also accepted.
+
+---
+
+## Command Reference
+
+| Command | Alias | Purpose |
+|---|---|---|
+| `upakara scan [dir]` | | Detect project stack signals and recommend matching MCP servers and skills |
+| `upakara search <query>` | | Search the official MCP Registry and Agent Skills (`SKILL.md`) |
+| `upakara info <name>` | | Inspect manifest metadata, runtime command, env variables, and security findings |
+| `upakara new` | | Show MCP servers published since your previous cache sync |
+| `upakara install <name>` | | Preview diff and security warnings, confirm `y/N`, back up existing files, and install |
+| `upakara uninstall <name>` | `remove` | Preview removal diff, back up existing files, confirm `y/N`, and remove |
+| `upakara list` | `ls` | List installed MCP servers (redacted), shell env status, and skills |
+| `upakara doctor` | | Validate JSON/TOML configs, `PATH` executables, placeholders, env vars, skills, and cache |
+| `upakara audit [target]` | | Run deterministic security checks on MCP configs, skills, scripts, hooks, and npm packages |
+| `upakara serve` | | Run Upakara as a read-only stdio MCP server for AI agents |
+
+### Discovery and onboarding
 
 ```bash
-# Search both MCP servers and skills
-upakara search postgres
+# Scan current repo and interactively pick MCP servers + skills to install
+upakara scan --interactive --agent agy --scope project
+upakara scan -i --agent codex --scope project --dry-run
 
-# Filter by type (all | mcp | skill)
+# Search the official MCP Registry and Agent Skills (falls back to cache offline)
+upakara search postgres
 upakara search security --type skill
 upakara search postgres --type mcp --all
-```
 
-### 3. `upakara info <name>`
-Inspect full manifest details, runtime arguments, and required variables for MCP servers or Agent Skills:
-
-```bash
+# Inspect an MCP server or skill before installing
 upakara info io.github.contextflo/postgres-mcp
 upakara info skill:database-architect
-```
 
-### 4. `upakara new`
-Discover tools published to the registry since your previous check (sorted by publish date):
-
-```bash
+# List entries added to the official MCP Registry since your last check
 upakara new
 ```
 
-### 5. `upakara install <name>`
-Safely preview and install an MCP server or Agent Skill into your AI coding agent:
+### Installing, listing, and removing
 
 ```bash
-# Preview changes without modifying files
-upakara install io.github.contextflo/postgres-mcp --dry-run
+# Preview changes without touching disk
+upakara install io.github.contextflo/postgres-mcp --agent claude --scope project --dry-run
 
-# Install MCP server into a project-scoped bundle/plugin (recommended to avoid global tool bloat)
+# Install project-scoped MCP configs across supported agents
 upakara install io.github.contextflo/postgres-mcp --agent agy --scope project
-upakara install io.github.contextflo/postgres-mcp --agent claude --scope project
 upakara install io.github.upstash/context7 --agent opencode --scope project
 upakara install io.github.microsoft/playwright-mcp --agent cursor --scope project
 upakara install io.github.contextflo/postgres-mcp --agent codex --scope project
 
-# Or install into global agent config
-upakara install io.github.contextflo/postgres-mcp --agent agy --scope global
-
-# Install an Agent Skill (project or global scope)
+# Install an Agent Skill (project or global)
 upakara install skill:database-architect --agent agy --scope project
-upakara install skill:security-audit --agent opencode --scope global
+upakara install skill:frontend-ui --agent codex --scope global
+
+# List installed MCP servers and skills (secrets are redacted automatically)
+upakara list --agent codex
+upakara ls --agent claude --type skill --scope project --json
+
+# Remove an MCP server or skill (creates a backup before modifying)
+upakara uninstall postgres-mcp --agent claude --scope project
+upakara remove skill:database-architect --agent agy --scope project
 ```
 
-### 6. `upakara uninstall <name>` (alias `remove`)
-Safely remove an MCP server or Agent Skill from agent configuration (creates a backup first):
+### Diagnostics and security auditing
 
 ```bash
-# Preview removal diff without writing
-upakara uninstall postgres-mcp --dry-run
-
-# Remove with confirmation (creates backup first)
-upakara uninstall postgres-mcp --agent agy
-upakara uninstall skill:database-architect --agent agy --scope project
-```
-
-### 7. `upakara list` (alias `ls`)
-Inspect all MCP servers and Agent Skills currently installed in your target agent:
-
-```bash
-upakara list --agent agy
-upakara ls --agent opencode --type skill --scope project
-
-# Machine-readable JSON output
-upakara list --json
-```
-
-### 8. `upakara doctor`
-Diagnose your agent setup: validates agent config JSON/TOML (`mcp_config.json`, `opencode.json`, `.mcp.json`, `mcp.json`, or `config.toml`), checks that `npx`/`uvx`/`docker` exist on `PATH`, flags unfilled `<arg>` placeholders and unset environment variables (`${VAR}`, `{env:VAR}`, `${env:VAR}`, or Codex `env_vars` / `bearer_token_env_var` / `env_http_headers`), checks installed skill manifests, and checks cache freshness:
-
-```bash
+# Validate agent configs, PATH binaries (npx, uvx, docker), env vars, and skills
 upakara doctor --agent agy
 upakara doctor --agent codex --scope project --json
-```
 
-### 9. `upakara audit [target]`
-Audit configured MCP servers, installed skill directories (`SKILL.md` + `scripts/` + `references/`), agent hook files (`hooks.json`, Claude `settings.json`, or Codex inline `[hooks]`), or any local skill/MCP/TOML target before installing. Detects plaintext secrets, unpinned versions, prompt injection, hidden HTML comments/Unicode, exfil endpoints, and npm lifecycle scripts (`preinstall`/`postinstall`):
-
-```bash
-# Audit all configured MCPs, skills, and hooks for an agent
+# Audit all MCP servers, skills, scripts, and hooks for an agent
 upakara audit --agent claude
-upakara audit --agent agy --offline --json
+upakara audit --agent codex --scope project --offline --json
 
-# Audit a local skill directory or registry server before installing
+# Audit a local skill directory, config file, or registry entry before installing
 upakara audit ./path/to/untrusted-skill
+upakara audit .codex/config.toml
 upakara audit io.github.contextflo/postgres-mcp
 ```
 
-### 10. `upakara serve`
-Run Upakara as a **read-only** stdio MCP server (`upakara_scan`, `upakara_search`, `upakara_info`, `upakara_doctor`, `upakara_audit`) so your AI coding agent can query project tool recommendations and security audits directly:
+---
 
-```bash
-upakara serve
+## What `upakara audit` Checks
+
+`upakara audit` runs offline deterministic checks first, followed by optional online npm metadata checks (skip with `--offline`).
+
+| Surface | Checks performed |
+|---|---|
+| Plaintext secrets | Scans `env`, `environment`, `headers`, `http_headers`, URLs (userinfo and query params), CLI `args` (`--key=val`, `--api-key <val>`, `-H "X-API-Key: <val>"`), skill files, and Codex `bearer_token_env_var` / `env_http_headers` for hardcoded tokens and passwords. |
+| Packages and registries | Checks `npx`, `bunx`, `pnpx`, `pnpm dlx`, `yarn dlx`, `uvx`, and `docker`/`podman` commands for unpinned versions, remote URL/git package specs, and custom registry overrides (`--registry`, `--index-url`, `--find-links`, `NPM_CONFIG_REGISTRY`, `UV_INDEX_URL`, `NODE_OPTIONS`, `LD_PRELOAD`). |
+| Execution privileges | Flags `sudo`, `--privileged`, Docker socket mounts, host root mounts (`-v /:/host`, `--mount type=bind,source=/`), dangerous Linux capabilities (`--cap-add SYS_ADMIN`), `--allow-all`, `--no-sandbox`, and `NODE_TLS_REJECT_UNAUTHORIZED=0`. |
+| Skill directories | Audits root `SKILL.md`, `scripts/`, dotfiles, and symlinks inside every skill folder. Flags prompt injection, piped shell downloads (`curl \| sh`), dynamic `eval`/`exec`, hidden HTML comments, invisible Unicode, external symlinks, and oversized or truncated content. |
+| Agent hooks (read-only) | Inspects `.claude/settings.json` (hooks, `apiKeyHelper`, `awsCredentialExport`, `otelHeadersHelper`, `enableAllProjectMcpServers`), `.cursor/hooks.json`, `.codex/hooks.json`, and inline `[hooks]` tables in Codex `config.toml`. |
+| npm supply chain | Queries single-version npm manifests to flag `preinstall`, `install`, and `postinstall` lifecycle scripts, deprecated packages, and missing repository metadata. |
+
+---
+
+## Using Upakara as an MCP Server (`upakara serve`)
+
+Run `upakara serve` to expose Upakara over stdio JSON-RPC so your coding agent can inspect your workspace, search tools, and run diagnostics without mutating any files.
+
+Exposed read-only tools:
+- `upakara_scan`: detect project signals and tool recommendations inside the workspace root.
+- `upakara_search`: search the official MCP Registry and Agent Skills with offline cache fallback.
+- `upakara_info`: inspect manifest metadata, config preview, env vars, and security findings.
+- `upakara_doctor`: diagnose agent configs, `PATH` runtimes, env vars, skills, and cache health.
+- `upakara_audit`: audit configured MCP servers, skills, hooks, or a workspace-scoped target.
+
+Add Upakara to your agent config:
+
+**Antigravity (`agy`), Claude Code (`.mcp.json`), or Cursor (`.cursor/mcp.json`):**
+
+```json
+{
+  "mcpServers": {
+    "upakara": {
+      "command": "npx",
+      "args": ["-y", "upakara@0.1.0", "serve"]
+    }
+  }
+}
+```
+
+**OpenCode (`opencode.json`):**
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "upakara": {
+        "type": "local",
+        "command": ["npx", "-y", "upakara@0.1.0", "serve"]
+      }
+    }
+  }
+}
+```
+
+**OpenAI Codex CLI (`.codex/config.toml` or `~/.codex/config.toml`):**
+
+```toml
+[mcp_servers.upakara]
+command = "npx"
+args = ["-y", "upakara@0.1.0", "serve"]
 ```
 
 ---
 
-## Safety Model
+## Safety Guarantees
 
-1. **No Silent Installs**: Upakara will **never** write configuration, install skills, or execute scripts without your explicit interactive confirmation (defaulting to `No`). `upakara serve` is strictly read-only.
-2. **Automatic Backups**: Every modification or removal creates an immutable timestamped backup copy (e.g. `mcp_config.json.20261121_024000.bak` or `SKILL.md.20261121_024000.bak`).
-3. **Suspicious Pattern & Path Hardening**: Scans MCP manifests and `SKILL.md` contents for risky patterns (`curl | sh`, `eval`, `base64 -d`, `sudo`, `--privileged`, `/tmp/`, hidden Unicode), enforces strict skill slug validation against `../` path traversal, and caps HTTP payloads at 2 MB.
-4. **Secret Hygiene**: Required credentials (like database connection strings or API keys) are configured as environment variable references (`${DATABASE_URL}`), preventing secrets from ever being stored on disk in plain text.
-5. **Offline Resilience**: Network failures automatically fall back to cached manifests in `~/.upakara/cache.json` (with a 24-hour freshness notice).
+1. `install` and `uninstall` always print the target path, source metadata, security warnings, and exact diff, then prompt for explicit confirmation (defaulting to `No`). `upakara serve` is strictly read-only and never writes files or runs installs.
+2. Before modifying or removing an existing config or `SKILL.md`, Upakara writes a timestamped `0o600` `.bak` backup and replaces the target through an exclusive random temp file (`wx`, `0o600`).
+3. If an existing JSON or TOML config contains syntax errors, Upakara stops with a parse error instead of overwriting the file.
+4. Project-scoped reads, writes, backups, and `upakara serve` targets reject ancestor or leaf symlinks that escape the workspace root. Skill slugs are validated against `^[a-z0-9]+(?:-[a-z0-9]+)*$`.
+5. Generated configs store environment variable references instead of literal secrets, and `list`, `doctor`, and install diffs redact plaintext secrets before printing.
+6. HTTP requests enforce HTTPS, timeouts, and a 2 MB response cap, and registry lookups fall back to `~/.upakara/cache.json` when offline.
 
 ---
 
-## Supported Target Agents
+## Project Detection Rules
 
-| Agent | Flag | Project MCP Config (`--scope project`) | Global MCP Config (`--scope global`) | Skills Dir (Project / Global) | Env Syntax |
-|---|---|---|---|---|---|
-| **Google Antigravity CLI (`agy`)** | `--agent agy` *(default)* | `.agents/plugins/upakara/mcp_config.json` *(+ `plugin.json`)* | `~/.gemini/config/mcp_config.json` | `.agents/skills/` · `~/.gemini/config/skills/` | `${VAR}` |
-| **OpenCode** | `--agent opencode` | `opencode.json` (`mcp.servers`) | `~/.config/opencode/opencode.json` | `.opencode/skills/` · `~/.config/opencode/skills/` | `{env:VAR}` |
-| **Claude Code** | `--agent claude` | `.mcp.json` (`mcpServers`) | `~/.claude.json` | `.claude/skills/` · `~/.claude/skills/` | `${VAR}` |
-| **Cursor** | `--agent cursor` | `.cursor/mcp.json` (`mcpServers`) | `~/.cursor/mcp.json` | `.cursor/skills/` · `~/.cursor/skills/` | `${env:VAR}` |
-| **OpenAI Codex CLI** | `--agent codex` | `.codex/config.toml` (`[mcp_servers]`) | `~/.codex/config.toml` | `.agents/skills/` · `~/.codex/skills/` | `env_vars` / `bearer_token_env_var` |
+`upakara scan` ships with 14 deterministic rules covering PostgreSQL, Docker, GitHub Actions/workflows, Redis, Document files (`.pdf`, `.docx`, `.xlsx`, `.pptx`), Web Frameworks (Next.js, Vite, Vue, Nuxt, Svelte, React, Astro), Python, Go, Rust, Playwright, Supabase, MongoDB, SQLite, and Cloudflare Workers/Wrangler.
+
+See the full rule matrix in [docs/detect-rules.md](https://github.com/dfnc1/upakara/blob/main/docs/detect-rules.md).
+
+---
+
+## Development
+
+Requires Node.js 20+.
+
+```bash
+git clone https://github.com/dfnc1/upakara.git
+cd upakara
+npm ci
+npm run typecheck
+npm test
+npm run build
+```
 
 ---
 
 ## Name Origin
 
-Inspired by Sanskrit/Old Javanese *upakāra* (aid, service; preparation before an undertaking).  
-The project's philosophy: *prepare everything needed before the work begins.*
-
----
+Upakara is inspired by the Sanskrit and Old Javanese word *upakāra* (aid, service; in Bali, also associated with the preparations made before a rite). The project follows a simple reading of that idea: prepare everything needed before the work begins.
 
 ## License
 
