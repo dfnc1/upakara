@@ -169,16 +169,12 @@ export async function readExistingJsonConfig<T extends Record<string, unknown>>(
   options: { boundaryDir?: string; maxBytes?: number } = {}
 ): Promise<T | null> {
   const resolved = path.resolve(targetPath);
+  if (options.boundaryDir) {
+    await assertSafeRealTarget(resolved, options.boundaryDir);
+  }
   const stat = await lstatOrNull(resolved);
   if (!stat) {
     return null;
-  }
-  if (stat.isSymbolicLink()) {
-    if (options.boundaryDir) {
-      throw new SkillSecurityError(
-        `Refusing to read symbolic link config "${resolved}" inside "${options.boundaryDir}".`
-      );
-    }
   }
   const realStat = stat.isSymbolicLink() ? await fs.stat(resolved) : stat;
   const maxBytes = options.maxBytes ?? MAX_CONFIG_FILE_BYTES;

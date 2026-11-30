@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { runAudit } from "../core/audit.js";
@@ -6,9 +5,11 @@ import { loadCache } from "../core/cache.js";
 import { scanWorkspace } from "../core/detect/scanner.js";
 import { type DoctorOptions, runDoctor } from "../core/doctor.js";
 import { buildAgyServerConfig } from "../core/install/agy.js";
+import { assertSafeRealTarget } from "../core/install/fs-safe.js";
 import {
   inspectServerManifestRisks,
   inspectSkillContentRisks,
+  SkillSecurityError,
 } from "../core/install/security.js";
 import type { SkillManifest } from "../core/skills/types.js";
 import { CURATED_SKILLS } from "../core/sources/curated-skills.js";
@@ -234,49 +235,67 @@ function makeToolResult(payload: unknown, isError = false) {
 
 /**
  * Ensures any filesystem path supplied by an MCP client stays within the server's
- * allowed workspace root (preventing arbitrary filesystem probing or device-file OOM).
+ * allowed workspace root (preventing arbitrary filesystem probing, symlink escapes,
+ * or device-file OOM).
  */
 async function resolveScopedWorkspacePath(
   requestedPath: string | undefined,
   context: McpServerContext
 ): Promise<string> {
   const allowedRoot = path.resolve(context.workspaceDir || process.cwd());
-  const realRoot = await fs.realpath(allowedRoot).catch(() => allowedRoot);
 
   if (!requestedPath) {
     return allowedRoot;
   }
 
-  const resolvedCandidate = path.resolve(allowedRoot, requestedPath);
-  const rel = path.relative(allowedRoot, resolvedCandidate);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+  const trimmed = requestedPath.trim();
+  if (trimmed.startsWith("~") || trimmed.includes("\\") || /^[a-zA-Z]:/.test(trimmed)) {
     throw new Error(
       `Access denied: path "${requestedPath}" is outside the allowed workspace root.`
     );
   }
 
-  const realCandidate = await fs.realpath(resolvedCandidate).catch(() => null);
-  if (
-    realCandidate &&
-    realCandidate !== realRoot &&
-    !realCandidate.startsWith(`${realRoot}${path.sep}`)
-  ) {
-    throw new Error(
-      `Access denied: path "${requestedPath}" resolves outside the allowed workspace root.`
-    );
+  const resolvedCandidate = path.resolve(allowedRoot, trimmed);
+  try {
+    await assertSafeRealTarget(resolvedCandidate, allowedRoot);
+  } catch (err: unknown) {
+    if (err instanceof SkillSecurityError) {
+      throw new Error(
+        `Access denied: path "${requestedPath}" is outside the allowed workspace root.`
+      );
+    }
+    throw err;
   }
 
   return resolvedCandidate;
 }
 
-function looksLikeLocalPath(target: string): boolean {
-  return (
-    target.startsWith(".") ||
-    target.startsWith("/") ||
-    target.startsWith("~") ||
-    target.includes("\\") ||
-    /^[a-zA-Z]:/.test(target)
-  );
+/**
+ * Validates that an audit target cannot traverse or symlink-escape outside `workspaceDir`.
+ * Registry names (e.g. `io.github.foo/bar`) and skill identifiers (`skill:foo`) pass through
+ * cleanly because their lexical resolution stays inside `workspaceDir` and does not traverse
+ * any symlink.
+ */
+async function assertAuditTargetWithinWorkspace(
+  target: string,
+  workspaceDir: string
+): Promise<void> {
+  const trimmed = target.trim();
+  if (!trimmed) return;
+
+  if (trimmed.startsWith("~") || trimmed.includes("\\") || /^[a-zA-Z]:/.test(trimmed)) {
+    throw new Error(`Access denied: path "${target}" is outside the allowed workspace root.`);
+  }
+
+  const candidate = path.resolve(workspaceDir, trimmed);
+  try {
+    await assertSafeRealTarget(candidate, workspaceDir);
+  } catch (err: unknown) {
+    if (err instanceof SkillSecurityError) {
+      throw new Error(`Access denied: path "${target}" is outside the allowed workspace root.`);
+    }
+    throw err;
+  }
 }
 
 async function callTool(
@@ -478,9 +497,9 @@ async function callTool(
         );
       }
       const workspaceDir = await resolveScopedWorkspacePath(parsed.data.workspaceDir, context);
-      let safeTarget = parsed.data.target;
-      if (safeTarget && looksLikeLocalPath(safeTarget)) {
-        safeTarget = await resolveScopedWorkspacePath(safeTarget, context);
+      const safeTarget = parsed.data.target;
+      if (safeTarget) {
+        await assertAuditTargetWithinWorkspace(safeTarget, workspaceDir);
       }
 
       const report = await runAudit({

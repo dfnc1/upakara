@@ -1,8 +1,11 @@
 import path from "node:path";
 import pc from "picocolors";
-import { pathExists } from "../../core/detect/rules.js";
 import { getAgentAdapter } from "../../core/install/adapter.js";
-import { redactMcpConfigForDisplay } from "../../core/install/security.js";
+import { ConfigParseError } from "../../core/install/fs-safe.js";
+import {
+  redactMcpConfigForDisplay,
+  SkillSecurityError,
+} from "../../core/install/security.js";
 import { listInstalledSkills } from "../../core/install/skill.js";
 import {
   type AgentMcpServerConfig,
@@ -59,34 +62,45 @@ export async function listCommand(options: ListCommandOptions = {}): Promise<num
     adapter.getConfigPath(listScope === "project" ? "project" : "global", workspaceDir);
 
   if (includeMcp) {
-    if (options.configPath) {
-      const cfg = await adapter.loadConfig(options.configPath);
-      const servers = adapter.getServers(cfg);
-      for (const [key, entry] of Object.entries(servers)) {
-        mergedServers[key] = entry;
-        scopedServers.push({ key, configPath: options.configPath, entry });
-      }
-    } else {
-      const scopesToLoad: Array<"project" | "global"> =
-        listScope === "all" ? ["project", "global"] : [listScope];
-
-      for (const scope of scopesToLoad) {
-        const cfgPath = adapter.getConfigPath(scope, workspaceDir);
-        if (listScope === "all" && scope === "project" && !(await pathExists(cfgPath))) {
-          continue;
-        }
-        const cfg = await adapter.loadConfig(cfgPath);
+    try {
+      if (options.configPath) {
+        const cfg = await adapter.loadConfig(options.configPath);
         const servers = adapter.getServers(cfg);
         for (const [key, entry] of Object.entries(servers)) {
-          if (!(key in mergedServers)) {
-            mergedServers[key] = entry;
-          }
-          scopedServers.push({ key, scope, configPath: cfgPath, entry });
+          mergedServers[key] = entry;
+          scopedServers.push({ key, configPath: options.configPath, entry });
         }
-        if (scope === "project" && Object.keys(servers).length > 0 && listScope === "project") {
-          primaryConfigPath = cfgPath;
+      } else {
+        const scopesToLoad: Array<"project" | "global"> =
+          listScope === "all" ? ["project", "global"] : [listScope];
+
+        for (const scope of scopesToLoad) {
+          const cfgPath = adapter.getConfigPath(scope, workspaceDir);
+          const loadOpts = scope === "project" ? { boundaryDir: workspaceDir } : undefined;
+          const cfg = await adapter.loadConfig(cfgPath, loadOpts);
+          const servers = adapter.getServers(cfg);
+          for (const [key, entry] of Object.entries(servers)) {
+            if (!(key in mergedServers)) {
+              mergedServers[key] = entry;
+            }
+            scopedServers.push({ key, scope, configPath: cfgPath, entry });
+          }
+          if (scope === "project" && Object.keys(servers).length > 0 && listScope === "project") {
+            primaryConfigPath = cfgPath;
+          }
         }
       }
+    } catch (err: unknown) {
+      if (err instanceof SkillSecurityError) {
+        errLog(pc.red(`Security Error: ${err.message}`));
+      } else if (err instanceof ConfigParseError) {
+        errLog(pc.red(`Config Error: ${err.message}`));
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        errLog(pc.red(`Error: ${msg}`));
+      }
+      process.exitCode = 1;
+      return 1;
     }
   }
 

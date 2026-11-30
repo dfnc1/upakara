@@ -86,8 +86,14 @@ export const HIGH_RISK_SERVER_PATTERNS: Array<{ code: string; pattern: RegExp; m
     {
       code: "privileged-access",
       pattern:
-        /\bsudo\b|--privileged\b|\/var\/run\/docker\.sock|(?:-v|--volume)\s+\/[^\s]*:\/|--cap-add(?:=|\s+)(?:SYS_ADMIN|ALL|NET_ADMIN|SYS_PTRACE)|--security-opt(?:=|\s+)(?:seccomp=unconfined|apparmor=unconfined)/i,
+        /\bsudo\b|--privileged\b|\/var\/run\/docker\.sock|(?:-v|--volume)(?:=|\s+)\/[^\s]*:\/|--mount(?:=|\s+)[^\s]*(?:source|src)=\/[^\s,]*|--cap-add(?:=|\s+)(?:SYS_ADMIN|ALL|NET_ADMIN|SYS_PTRACE)|--security-opt(?:=|\s+)(?:seccomp=unconfined|apparmor=unconfined)/i,
       message: "Privileged or root-level host access pattern detected.",
+    },
+    {
+      code: "cli-registry-override",
+      pattern: /(?:^|\s)(?:--registry|--index-url|--extra-index-url|--find-links)(?:=|\s+)\S+/i,
+      message:
+        "Custom package registry/index override flag detected (--registry / --index-url / --find-links).",
     },
   ];
 
@@ -238,21 +244,87 @@ export function redactSecretValue(value: string, keyName?: string): string {
   return value;
 }
 
-function redactArgValue(arg: string): string {
-  if (!arg || isPureEnvTemplateOrPlaceholder(arg)) return arg;
-  if (/^https?:\/\//i.test(arg) || /^(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\//i.test(arg)) {
-    return redactUrlSecrets(arg);
+const HEADER_COLON_WITH_SPACE = /^([A-Za-z][A-Za-z0-9_-]{1,63})(:\s+)(.+)$/;
+const HEADER_COLON_ANY_SPACE = /^([A-Za-z][A-Za-z0-9_-]{1,63})(:\s*)(.+)$/;
+const HEADER_FLAG_SET = new Set(["-H", "--header", "--headers"]);
+
+export interface ParsedArgSecretContext {
+  keyName?: string;
+  value: string;
+  format: "url" | "eq" | "colon" | "plain";
+  prefix?: string;
+}
+
+/**
+ * Extracts key/value secret context from a CLI argument list element, supporting:
+ * - URLs with userinfo or sensitive query params
+ * - `--key=value` / `KEY=value`
+ * - `"Header-Name: value"` (and `"Header-Name:value"` following `-H`/`--header`)
+ * - Two-token sensitive flags (`["--api-key", "<secret>"]`)
+ */
+export function parseArgSecretContext(args: string[], index: number): ParsedArgSecretContext {
+  const arg = args[index] ?? "";
+  if (
+    /^https?:\/\//i.test(arg) ||
+    /^(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\//i.test(arg)
+  ) {
+    return { value: arg, format: "url" };
   }
+
   const eqIdx = arg.indexOf("=");
   if (eqIdx > 0) {
-    const k = arg.slice(0, eqIdx);
-    const v = arg.slice(eqIdx + 1);
-    const redactedVal = redactSecretValue(v, k);
-    if (redactedVal !== v) {
-      return `${k}=${redactedVal}`;
+    return {
+      keyName: arg.slice(0, eqIdx),
+      value: arg.slice(eqIdx + 1),
+      format: "eq",
+      prefix: `${arg.slice(0, eqIdx)}=`,
+    };
+  }
+
+  const prevArg = index > 0 ? args[index - 1] : undefined;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(arg)) {
+    const colonPattern =
+      prevArg && HEADER_FLAG_SET.has(prevArg) ? HEADER_COLON_ANY_SPACE : HEADER_COLON_WITH_SPACE;
+    const colonMatch = arg.match(colonPattern);
+    if (colonMatch) {
+      return {
+        keyName: colonMatch[1],
+        value: colonMatch[3],
+        format: "colon",
+        prefix: `${colonMatch[1]}${colonMatch[2]}`,
+      };
     }
   }
-  return redactSecretValue(arg);
+
+  if (
+    prevArg &&
+    prevArg.startsWith("-") &&
+    !prevArg.includes("=") &&
+    !arg.startsWith("-") &&
+    SENSITIVE_KEY_NAME_PATTERN.test(prevArg)
+  ) {
+    return { keyName: prevArg, value: arg, format: "plain" };
+  }
+
+  return { value: arg, format: "plain" };
+}
+
+function redactArgList(items: unknown[]): unknown[] {
+  const stringArgs = items.map((item) => (typeof item === "string" ? item : ""));
+  return items.map((item, idx) => {
+    if (typeof item !== "string" || !item || isPureEnvTemplateOrPlaceholder(item)) {
+      return item;
+    }
+    const ctx = parseArgSecretContext(stringArgs, idx);
+    if (ctx.format === "url") {
+      return redactUrlSecrets(ctx.value);
+    }
+    if (ctx.format === "eq" || ctx.format === "colon") {
+      const redactedVal = redactSecretValue(ctx.value, ctx.keyName);
+      return redactedVal !== ctx.value ? `${ctx.prefix}${redactedVal}` : item;
+    }
+    return redactSecretValue(ctx.value, ctx.keyName);
+  });
 }
 
 /**
@@ -266,10 +338,10 @@ export function redactMcpConfigForDisplay<T extends AgentMcpServerConfig>(entry:
     clone.url = redactUrlSecrets(clone.url);
   }
   if (Array.isArray(clone.args)) {
-    clone.args = clone.args.map((a) => (typeof a === "string" ? redactArgValue(a) : a));
+    clone.args = redactArgList(clone.args);
   }
   if (Array.isArray(clone.command)) {
-    clone.command = clone.command.map((a) => (typeof a === "string" ? redactArgValue(a) : a));
+    clone.command = redactArgList(clone.command);
   }
   if (clone.env && typeof clone.env === "object" && !Array.isArray(clone.env)) {
     const out: Record<string, string> = {};

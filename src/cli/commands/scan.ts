@@ -107,11 +107,15 @@ export async function scanCommand(
       }
     } else {
       const projectCfgPath = adapter.getConfigPath("project", result.workspaceDir);
-      if (await pathExists(projectCfgPath)) {
-        const projectCfg = await adapter.loadConfig(projectCfgPath);
+      try {
+        const projectCfg = await adapter.loadConfig(projectCfgPath, {
+          boundaryDir: result.workspaceDir,
+        });
         for (const k of Object.keys(adapter.getServers(projectCfg))) {
           installedMcpKeys.add(k.toLowerCase());
         }
+      } catch {
+        // Ignore untrusted/malformed project config errors during scan
       }
       const globalCfgPath = adapter.getConfigPath("global", result.workspaceDir);
       if (await pathExists(globalCfgPath)) {

@@ -10,6 +10,7 @@ import {
   inspectServerManifestRisks,
   isLocalHostname,
   isPureEnvTemplateOrPlaceholder,
+  parseArgSecretContext,
   readResponseJsonSafe,
   SECRET_VALUE_PATTERNS,
   SENSITIVE_KEY_NAME_PATTERN,
@@ -287,6 +288,7 @@ export function inspectRuntimePackagePin(
   }
 
   if (effectiveArgs) {
+    const npmValueSkipFlags = new Set(["--registry", "--cache", "--userconfig", "--shell"]);
     for (let i = 0; i < effectiveArgs.length; i++) {
       const arg = effectiveArgs[i];
       if (!arg) continue;
@@ -299,6 +301,10 @@ export function inspectRuntimePackagePin(
       if (arg.startsWith("--package=")) {
         return parseNpmPackageSpec(arg.slice("--package=".length));
       }
+      if (npmValueSkipFlags.has(arg)) {
+        i++;
+        continue;
+      }
       if (arg.startsWith("-")) continue;
       return parseNpmPackageSpec(arg);
     }
@@ -306,7 +312,15 @@ export function inspectRuntimePackagePin(
   }
 
   if (baseCmd === "uvx" || baseCmd === "uvx.exe") {
-    const valueSkipFlags = new Set(["--with", "--python", "--index-url", "--extra-index-url"]);
+    const valueSkipFlags = new Set([
+      "--with",
+      "--python",
+      "--index-url",
+      "--extra-index-url",
+      "--default-index",
+      "--find-links",
+      "-f",
+    ]);
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
       if (!arg) continue;
@@ -628,11 +642,9 @@ export function auditMcpEntry(
 
   if (normalized.transport === "stdio" && normalized.command) {
     const args = normalized.args || [];
-    for (const arg of args) {
-      const eqIdx = arg.indexOf("=");
-      const argKey = eqIdx > 0 ? arg.slice(0, eqIdx) : undefined;
-      const argVal = eqIdx > 0 ? arg.slice(eqIdx + 1) : arg;
-      findings.push(...detectPlaintextSecretsInValue(argVal, target, "args", argKey));
+    for (let i = 0; i < args.length; i++) {
+      const ctx = parseArgSecretContext(args, i);
+      findings.push(...detectPlaintextSecretsInValue(ctx.value, target, "args", ctx.keyName));
     }
 
     const joinedArgs = args.join(" ");
@@ -832,7 +844,7 @@ export async function auditSkillDirectory(
 
     if (stats.size > MAX_SKILL_FILE_BYTES) {
       findings.push({
-        severity: "medium",
+        severity: relPath === "SKILL.md" ? "high" : "medium",
         category: "skill",
         code: "skill-unscanned-content",
         target: `${dirName}/${relPath}`,
@@ -1123,6 +1135,16 @@ export async function auditHooksFile(filePath: string): Promise<{
       "hook command"
     )) {
       findings.push({ ...secretFinding, category: "hook" });
+    }
+    if (
+      (CLAUDE_HELPER_COMMAND_KEYS as readonly string[]).includes(item.context) &&
+      seenCodes.size === 0
+    ) {
+      addHookFinding(
+        "medium",
+        "claude-helper-command",
+        `Claude settings executes external helper command via "${item.context}".`
+      );
     }
   }
 
