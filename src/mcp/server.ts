@@ -125,7 +125,7 @@ const TOOL_DEFINITIONS: ToolDefinition[] = [
       properties: {
         agent: {
           type: "string",
-          enum: ["agy", "opencode", "claude", "cursor"],
+          enum: ["agy", "opencode", "claude", "cursor", "codex"],
           description: "Target coding agent to diagnose (default: 'agy').",
         },
         scope: {
@@ -150,7 +150,7 @@ const TOOL_DEFINITIONS: ToolDefinition[] = [
       properties: {
         agent: {
           type: "string",
-          enum: ["agy", "opencode", "claude", "cursor"],
+          enum: ["agy", "opencode", "claude", "cursor", "codex"],
           description: "Target coding agent to audit (default: 'agy').",
         },
         scope: {
@@ -198,7 +198,7 @@ const InfoArgsSchema = z
 
 const DoctorArgsSchema = z
   .object({
-    agent: z.enum(["agy", "opencode", "claude", "cursor"]).optional().default("agy"),
+    agent: z.enum(["agy", "opencode", "claude", "cursor", "codex"]).optional().default("agy"),
     scope: z.enum(["all", "project", "global"]).optional().default("all"),
     workspaceDir: z.string().max(512).optional(),
   })
@@ -206,7 +206,7 @@ const DoctorArgsSchema = z
 
 const AuditArgsSchema = z
   .object({
-    agent: z.enum(["agy", "opencode", "claude", "cursor"]).optional().default("agy"),
+    agent: z.enum(["agy", "opencode", "claude", "cursor", "codex"]).optional().default("agy"),
     scope: z.enum(["all", "project", "global"]).optional().default("all"),
     target: z.string().max(512).optional(),
     offline: z.boolean().optional().default(false),

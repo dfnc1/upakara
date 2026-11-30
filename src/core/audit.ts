@@ -3,7 +3,8 @@ import path from "node:path";
 import { loadCache } from "./cache.js";
 import { pathExists, readFileSafe } from "./detect/rules.js";
 import { getAgentAdapter } from "./install/adapter.js";
-import { ConfigParseError } from "./install/fs-safe.js";
+import { codexAdapter } from "./install/codex.js";
+import { assertSafeRealTarget, ConfigParseError } from "./install/fs-safe.js";
 import {
   detectSuspiciousHtmlComment,
   HIGH_RISK_SERVER_PATTERNS,
@@ -15,6 +16,7 @@ import {
   SECRET_VALUE_PATTERNS,
   SENSITIVE_KEY_NAME_PATTERN,
   SKILL_RISK_PATTERNS,
+  SkillSecurityError,
   validateSkillSlug,
 } from "./install/security.js";
 import {
@@ -634,6 +636,25 @@ export function auditMcpEntry(
     }
   }
 
+  // Codex bearer_token_env_var and env_http_headers must contain env var NAMES, not literal secrets
+  if (normalized.bearerTokenEnvVar) {
+    const val = normalized.bearerTokenEnvVar;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(val) || SECRET_VALUE_PATTERNS.some((r) => r.pattern.test(val))) {
+      findings.push(
+        ...detectPlaintextSecretsInValue(val, target, "bearer_token_env_var", "bearer_token")
+      );
+    }
+  }
+
+  if (normalized.envHttpHeaders) {
+    for (const [k, v] of Object.entries(normalized.envHttpHeaders)) {
+      if (typeof v !== "string") continue;
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(v) || SECRET_VALUE_PATTERNS.some((r) => r.pattern.test(v))) {
+        findings.push(...detectPlaintextSecretsInValue(v, target, `env_http_headers.${k}`, k));
+      }
+    }
+  }
+
   if (normalized.url) {
     findings.push(...detectPlaintextSecretsInValue(normalized.url, target, "url"));
   }
@@ -1094,6 +1115,15 @@ export async function auditHooksFile(filePath: string): Promise<{
     collectHookCommands(parsed, commands);
   }
 
+  auditHookCommandItems(filePath, commands, findings);
+  return { scanned: commands.length, findings };
+}
+
+function auditHookCommandItems(
+  filePath: string,
+  commands: Array<{ context: string; command: string }>,
+  findings: AuditFinding[]
+): void {
   for (const item of commands) {
     const target = `${filePath} (${item.context})`;
     const seenCodes = new Set<string>();
@@ -1147,8 +1177,6 @@ export async function auditHooksFile(filePath: string): Promise<{
       );
     }
   }
-
-  return { scanned: commands.length, findings };
 }
 
 function summarizeAudit(
@@ -1173,8 +1201,28 @@ async function auditConfigFileSafe(
   cfgPath: string,
   findings: AuditFinding[],
   scanned: { mcpServers: number; skills: number; hooks: number },
-  npmChecksToRun: Map<string, { ref: PackageRuntimeRef; target: string }>
+  npmChecksToRun: Map<string, { ref: PackageRuntimeRef; target: string }>,
+  boundaryDir?: string
 ): Promise<void> {
+  if (boundaryDir) {
+    try {
+      await assertSafeRealTarget(cfgPath, boundaryDir);
+    } catch (err: unknown) {
+      if (err instanceof SkillSecurityError) {
+        findings.push({
+          severity: "high",
+          category: "mcp",
+          code: "mcp-symlink-escape",
+          target: cfgPath,
+          message: err.message,
+          hint: "Remove external symbolic links from project MCP config paths.",
+        });
+        return;
+      }
+      throw err;
+    }
+  }
+
   let rawContent: string | null;
   try {
     rawContent = await readFileSafe(cfgPath);
@@ -1183,17 +1231,18 @@ async function auditConfigFileSafe(
   }
   if (rawContent === null) return;
 
+  const isToml = adapter.configFormat === "toml";
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawContent);
+    parsed = adapter.parseRawConfig ? adapter.parseRawConfig(rawContent) : JSON.parse(rawContent);
   } catch (err: unknown) {
     findings.push({
       severity: "high",
       category: "mcp",
-      code: "mcp-invalid-json",
+      code: isToml ? "mcp-invalid-toml" : "mcp-invalid-json",
       target: cfgPath,
-      message: `MCP config file "${cfgPath}" contains invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
-      hint: "Fix JSON syntax before trusting or modifying this configuration.",
+      message: `MCP config file "${cfgPath}" contains invalid ${isToml ? "TOML" : "JSON"}: ${err instanceof Error ? err.message : String(err)}`,
+      hint: `Fix ${isToml ? "TOML" : "JSON"} syntax before trusting or modifying this configuration.`,
     });
     return;
   }
@@ -1223,6 +1272,22 @@ async function auditConfigFileSafe(
           target: `${key} (${cfgPath})`,
         });
       }
+    }
+  }
+
+  // Codex config.toml can also define inline [hooks] tables
+  if (
+    adapter.id === "codex" &&
+    parsed &&
+    typeof parsed === "object" &&
+    !Array.isArray(parsed) &&
+    "hooks" in parsed
+  ) {
+    const inlineHooks: Array<{ context: string; command: string }> = [];
+    collectHookCommands((parsed as Record<string, unknown>).hooks, inlineHooks, "hooks");
+    if (inlineHooks.length > 0) {
+      scanned.hooks += inlineHooks.length;
+      auditHookCommandItems(cfgPath, inlineHooks, findings);
     }
   }
 }
@@ -1261,6 +1326,14 @@ export async function runAudit(options: AuditOptions = {}): Promise<AuditReport>
           } else {
             await auditConfigFileSafe(adapter, resolvedLocal, findings, scanned, npmChecksToRun);
           }
+        } else if (ext === ".toml") {
+          await auditConfigFileSafe(
+            codexAdapter,
+            resolvedLocal,
+            findings,
+            scanned,
+            npmChecksToRun
+          );
         } else {
           if (stats.size > MAX_SKILL_FILE_BYTES) {
             findings.push({
@@ -1378,33 +1451,53 @@ export async function runAudit(options: AuditOptions = {}): Promise<AuditReport>
   }
 
   // --- Mode B: Full workspace + agent setup audit ---
-  const configTargets: string[] = [];
+  const configTargets: Array<{ path: string; scope?: InstallScope }> = [];
   if (options.configPath) {
-    configTargets.push(options.configPath);
+    configTargets.push({ path: options.configPath });
   } else {
     if (scope === "all" || scope === "project") {
-      configTargets.push(adapter.getConfigPath("project", workspaceDir));
+      configTargets.push({ path: adapter.getConfigPath("project", workspaceDir), scope: "project" });
     }
     if (scope === "all" || scope === "global") {
-      configTargets.push(adapter.getConfigPath("global", workspaceDir));
+      configTargets.push({ path: adapter.getConfigPath("global", workspaceDir), scope: "global" });
     }
   }
 
   const seenConfigPaths = new Set<string>();
-  for (const cfgPath of configTargets) {
-    const resolved = path.resolve(cfgPath);
+  for (const cfgItem of configTargets) {
+    const resolved = path.resolve(cfgItem.path);
     if (seenConfigPaths.has(resolved)) continue;
     seenConfigPaths.add(resolved);
 
+    const boundaryDir = cfgItem.scope === "project" ? workspaceDir : undefined;
+    if (boundaryDir) {
+      try {
+        await assertSafeRealTarget(resolved, boundaryDir);
+      } catch (err: unknown) {
+        if (err instanceof SkillSecurityError) {
+          findings.push({
+            severity: "high",
+            category: "mcp",
+            code: "mcp-symlink-escape",
+            target: resolved,
+            message: err.message,
+            hint: "Remove external symbolic links from project MCP config paths.",
+          });
+          continue;
+        }
+        throw err;
+      }
+    }
+
     if (!(await pathExists(resolved))) continue;
     try {
-      await auditConfigFileSafe(adapter, resolved, findings, scanned, npmChecksToRun);
+      await auditConfigFileSafe(adapter, resolved, findings, scanned, npmChecksToRun, boundaryDir);
     } catch (err: unknown) {
       if (err instanceof ConfigParseError) {
         findings.push({
           severity: "high",
           category: "mcp",
-          code: "mcp-invalid-json",
+          code: adapter.configFormat === "toml" ? "mcp-invalid-toml" : "mcp-invalid-json",
           target: resolved,
           message: err.message,
         });
@@ -1479,13 +1572,47 @@ export async function runAudit(options: AuditOptions = {}): Promise<AuditReport>
   }
 
   // Read-only audit of agent hook configuration files
-  const hooksPaths =
-    options.hooksPaths ?? (isIsolatedTest ? [] : adapter.getHooksPaths(workspaceDir, scope));
+  const hookTargets: Array<{ path: string; isProject: boolean }> = options.hooksPaths
+    ? options.hooksPaths.map((p) => ({ path: p, isProject: false }))
+    : isIsolatedTest
+      ? []
+      : [
+          ...(scope === "all" || scope === "project"
+            ? adapter.getHooksPaths(workspaceDir, "project").map((p) => ({
+                path: p,
+                isProject: true,
+              }))
+            : []),
+          ...(scope === "all" || scope === "global"
+            ? adapter.getHooksPaths(workspaceDir, "global").map((p) => ({
+                path: p,
+                isProject: false,
+              }))
+            : []),
+        ];
   const seenHooksPaths = new Set<string>();
-  for (const hookPath of hooksPaths) {
-    const resolved = path.resolve(hookPath);
+  for (const hookItem of hookTargets) {
+    const resolved = path.resolve(hookItem.path);
     if (seenHooksPaths.has(resolved)) continue;
     seenHooksPaths.add(resolved);
+    if (hookItem.isProject) {
+      try {
+        await assertSafeRealTarget(resolved, workspaceDir);
+      } catch (err: unknown) {
+        if (err instanceof SkillSecurityError) {
+          findings.push({
+            severity: "high",
+            category: "hook",
+            code: "hook-symlink-escape",
+            target: resolved,
+            message: err.message,
+            hint: "Remove external symbolic links from project hook paths.",
+          });
+          continue;
+        }
+        throw err;
+      }
+    }
     const hookRes = await auditHooksFile(resolved);
     scanned.hooks += hookRes.scanned;
     findings.push(...hookRes.findings);

@@ -11,7 +11,7 @@ import { searchCommand } from "./commands/search.js";
 import { serveCommand } from "./commands/serve.js";
 import { uninstallCommand } from "./commands/uninstall.js";
 
-const AGENT_HELP = "target agent (agy | opencode | claude | cursor)";
+const AGENT_HELP = "target agent (agy | opencode | claude | cursor | codex)";
 
 const program = new Command();
 program

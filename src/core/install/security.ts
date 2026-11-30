@@ -368,6 +368,40 @@ export function redactMcpConfigForDisplay<T extends AgentMcpServerConfig>(entry:
     }
     clone.headers = out;
   }
+  if (
+    clone.http_headers &&
+    typeof clone.http_headers === "object" &&
+    !Array.isArray(clone.http_headers)
+  ) {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(clone.http_headers as Record<string, unknown>)) {
+      out[k] = typeof v === "string" ? redactSecretValue(v, k) : String(v);
+    }
+    clone.http_headers = out;
+  }
+  if (typeof clone.bearer_token_env_var === "string") {
+    const val = clone.bearer_token_env_var;
+    const isValidEnvVarName = /^[A-Za-z_][A-Za-z0-9_]*$/.test(val);
+    if (!isValidEnvVarName || SECRET_VALUE_PATTERNS.some((r) => r.pattern.test(val))) {
+      clone.bearer_token_env_var = "<redacted>";
+    }
+  }
+  if (
+    clone.env_http_headers &&
+    typeof clone.env_http_headers === "object" &&
+    !Array.isArray(clone.env_http_headers)
+  ) {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(clone.env_http_headers as Record<string, unknown>)) {
+      const strVal = typeof v === "string" ? v : String(v);
+      const isValidEnvVarName = /^[A-Za-z_][A-Za-z0-9_]*$/.test(strVal);
+      out[k] =
+        !isValidEnvVarName || SECRET_VALUE_PATTERNS.some((r) => r.pattern.test(strVal))
+          ? "<redacted>"
+          : strVal;
+    }
+    clone.env_http_headers = out;
+  }
 
   return clone as T;
 }

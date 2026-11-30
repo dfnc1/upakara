@@ -4,9 +4,12 @@ import path from "node:path";
 import { getCacheFilePath, isCacheValid, loadCache } from "./cache.js";
 import { pathExists, readFileSafe } from "./detect/rules.js";
 import { getAgentAdapter } from "./install/adapter.js";
+import { assertSafeRealTarget } from "./install/fs-safe.js";
 import {
   isLocalHostname,
   redactUrlSecrets,
+  SECRET_VALUE_PATTERNS,
+  SkillSecurityError,
   validateSkillSlug,
 } from "./install/security.js";
 import {
@@ -177,8 +180,28 @@ async function checkMcpConfigFile(
   idPrefix: string,
   env: Record<string, string | undefined>,
   checkCmd: (cmd: string) => Promise<boolean>,
-  checks: DoctorCheck[]
+  checks: DoctorCheck[],
+  boundaryDir?: string
 ): Promise<void> {
+  if (boundaryDir) {
+    try {
+      await assertSafeRealTarget(targetPath, boundaryDir);
+    } catch (err: unknown) {
+      if (err instanceof SkillSecurityError) {
+        checks.push({
+          id: `${idPrefix}config-symlink-escape`,
+          category: "config",
+          status: "error",
+          target: targetPath,
+          message: err.message,
+          hint: "Remove external symbolic links from project configuration paths.",
+        });
+        return;
+      }
+      throw err;
+    }
+  }
+
   let parsedServers: Record<string, AgentMcpServerConfig> = {};
   const configExists = await pathExists(targetPath);
 
@@ -194,9 +217,12 @@ async function checkMcpConfigFile(
     return;
   }
 
+  const formatLabel = adapter.configFormat === "toml" ? "TOML" : "JSON";
   try {
     const raw = await fs.readFile(targetPath, "utf-8");
-    const parsed = JSON.parse(raw) as unknown;
+    const parsed = adapter.parseRawConfig
+      ? adapter.parseRawConfig(raw)
+      : (JSON.parse(raw) as unknown);
     const validation = adapter.validateRawConfig(parsed);
     if (!validation.valid) {
       checks.push({
@@ -213,17 +239,17 @@ async function checkMcpConfigFile(
       category: "config",
       status: "ok",
       target: targetPath,
-      message: `${adapter.displayName} MCP config JSON is valid (${targetPath}).`,
+      message: `${adapter.displayName} MCP config ${formatLabel} is valid (${targetPath}).`,
     });
     parsedServers = validation.servers || {};
   } catch (err: unknown) {
     checks.push({
-      id: `${idPrefix}config-invalid-json`,
+      id: `${idPrefix}config-invalid-${formatLabel.toLowerCase()}`,
       category: "config",
       status: "error",
       target: targetPath,
-      message: `Failed to parse JSON in ${targetPath}: ${err instanceof Error ? err.message : String(err)}`,
-      hint: "Fix the JSON syntax or restore from a .bak backup file.",
+      message: `Failed to parse ${formatLabel} in ${targetPath}: ${err instanceof Error ? err.message : String(err)}`,
+      hint: `Fix the ${formatLabel} syntax or restore from a .bak backup file.`,
     });
     return;
   }
@@ -330,6 +356,39 @@ async function checkMcpConfigFile(
           }
         }
       }
+      const isSafeEnvVarName = (v: string): boolean =>
+        /^[A-Za-z_][A-Za-z0-9_]*$/.test(v) && !SECRET_VALUE_PATTERNS.some((r) => r.pattern.test(v));
+
+      if (normalized.bearerTokenEnvVar) {
+        if (isSafeEnvVarName(normalized.bearerTokenEnvVar)) {
+          checkReferencedEnvVar(normalized.bearerTokenEnvVar, "for bearer_token_env_var");
+        } else {
+          checks.push({
+            id: `${idPrefix}mcp-invalid-bearer-env-${serverKey}`,
+            category: "mcp",
+            status: "warn",
+            target: serverKey,
+            message: `Remote MCP "${serverKey}" sets bearer_token_env_var to a literal/invalid value instead of an environment variable name.`,
+            hint: 'Set bearer_token_env_var to the bare variable name (e.g. "MCP_TOKEN"), without "$" or literal tokens.',
+          });
+        }
+      }
+      if (normalized.envHttpHeaders) {
+        for (const [hdrKey, varName] of Object.entries(normalized.envHttpHeaders)) {
+          if (isSafeEnvVarName(varName)) {
+            checkReferencedEnvVar(varName, `for header ${hdrKey}`);
+          } else {
+            checks.push({
+              id: `${idPrefix}mcp-invalid-header-env-${serverKey}-${hdrKey}`,
+              category: "mcp",
+              status: "warn",
+              target: serverKey,
+              message: `Remote MCP "${serverKey}" sets env_http_headers.${hdrKey} to a literal/invalid value instead of an environment variable name.`,
+              hint: `Set env_http_headers.${hdrKey} to an environment variable name without literal secrets.`,
+            });
+          }
+        }
+      }
       continue;
     }
 
@@ -376,6 +435,17 @@ async function checkMcpConfigFile(
         }
       }
 
+      if (normalized.envVars) {
+        for (const varName of normalized.envVars) {
+          if (
+            /^[A-Za-z_][A-Za-z0-9_]*$/.test(varName) &&
+            !SECRET_VALUE_PATTERNS.some((r) => r.pattern.test(varName))
+          ) {
+            checkReferencedEnvVar(varName, "in env_vars");
+          }
+        }
+      }
+
       for (const arg of args) {
         for (const varName of extractEnvTemplateVars(arg)) {
           checkReferencedEnvVar(varName, "referenced in args");
@@ -413,7 +483,8 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         "",
         env,
         checkCmd,
-        checks
+        checks,
+        workspaceDir
       );
     } else if (scope === "global") {
       await checkMcpConfigFile(
@@ -430,7 +501,15 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       const hasProjectConfig = await pathExists(projectPath);
 
       if (hasProjectConfig) {
-        await checkMcpConfigFile(adapter, projectPath, "project-", env, checkCmd, checks);
+        await checkMcpConfigFile(
+          adapter,
+          projectPath,
+          "project-",
+          env,
+          checkCmd,
+          checks,
+          workspaceDir
+        );
       }
       await checkMcpConfigFile(adapter, globalPath, "", env, checkCmd, checks);
     }

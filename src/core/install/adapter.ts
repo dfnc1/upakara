@@ -1,5 +1,6 @@
 import { agyAdapter } from "./agy.js";
 import { claudeAdapter } from "./claude.js";
+import { codexAdapter } from "./codex.js";
 import { cursorAdapter } from "./cursor.js";
 import { openCodeAdapter } from "./opencode.js";
 import type { AgentAdapter, SupportedAgent } from "./types.js";
@@ -9,6 +10,7 @@ export const adapters: Record<SupportedAgent, AgentAdapter> = {
   opencode: openCodeAdapter,
   claude: claudeAdapter,
   cursor: cursorAdapter,
+  codex: codexAdapter,
 };
 
 const AGENT_ALIASES: Record<string, SupportedAgent> = {
@@ -18,6 +20,9 @@ const AGENT_ALIASES: Record<string, SupportedAgent> = {
   claude: "claude",
   "claude-code": "claude",
   cursor: "cursor",
+  codex: "codex",
+  "codex-cli": "codex",
+  "openai-codex": "codex",
 };
 
 export type { SupportedAgent } from "./types.js";

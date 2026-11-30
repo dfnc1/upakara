@@ -168,6 +168,25 @@ export async function listCommand(options: ListCommandOptions = {}): Promise<num
         if (normalized?.transport === "remote" && normalized.url) {
           log(`  ${header} ${pc.magenta("[remote]")}${scopeBadge}`);
           log(`    ${pc.dim("URL:")} ${normalized.url}`);
+          if (normalized.bearerTokenEnvVar) {
+            const isSet = Boolean(process.env[normalized.bearerTokenEnvVar]);
+            const status = isSet
+              ? pc.green("✓ active in env")
+              : pc.yellow("○ not set in shell");
+            log(
+              `    ${pc.dim("Auth:")} bearer_token_env_var=${pc.dim(normalized.bearerTokenEnvVar)} (${status})`
+            );
+          }
+          if (normalized.envHttpHeaders && Object.keys(normalized.envHttpHeaders).length > 0) {
+            log(`    ${pc.dim("Env Headers:")}`);
+            for (const [hdrKey, varName] of Object.entries(normalized.envHttpHeaders)) {
+              const isSet = Boolean(process.env[varName]);
+              const status = isSet
+                ? pc.green("✓ active in env")
+                : pc.yellow("○ not set in shell");
+              log(`      - ${hdrKey}: ${pc.dim(varName)} (${status})`);
+            }
+          }
           if (normalized.headers && Object.keys(normalized.headers).length > 0) {
             log(`    ${pc.dim("Headers:")}`);
             for (const [hdrKey, hdrVal] of Object.entries(normalized.headers)) {
@@ -187,6 +206,17 @@ export async function listCommand(options: ListCommandOptions = {}): Promise<num
           const fullCommand = [normalized.command, ...(normalized.args || [])].join(" ");
           log(`  ${header} ${pc.green("[stdio]")}${scopeBadge}`);
           log(`    ${pc.dim("Command:")} ${fullCommand}`);
+
+          if (normalized.envVars && normalized.envVars.length > 0) {
+            log(`    ${pc.dim("Env vars:")}`);
+            for (const varName of normalized.envVars) {
+              const isSet = Boolean(process.env[varName]);
+              const status = isSet
+                ? pc.green("✓ active in env")
+                : pc.yellow("○ not set in shell");
+              log(`      - ${varName} (${status})`);
+            }
+          }
 
           if (normalized.env && Object.keys(normalized.env).length > 0) {
             log(`    ${pc.dim("Env:")}`);

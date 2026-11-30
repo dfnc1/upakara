@@ -1,7 +1,44 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { parse as parseToml } from "smol-toml";
 import { SkillSecurityError } from "./security.js";
+
+const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function sanitizeParsedObject(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeParsedObject(item));
+  }
+  if (value && typeof value === "object") {
+    if (value instanceof Date) {
+      return value;
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (FORBIDDEN_OBJECT_KEYS.has(k)) continue;
+      Object.defineProperty(clean, k, {
+        value: sanitizeParsedObject(v),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return clean;
+  }
+  return value;
+}
+
+/**
+ * Parses a TOML string into a prototype-safe plain object.
+ */
+export function parseTomlSafe(raw: string): Record<string, unknown> {
+  const parsed = parseToml(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("TOML document must evaluate to a top-level table.");
+  }
+  return sanitizeParsedObject(parsed) as Record<string, unknown>;
+}
 
 export const MAX_CONFIG_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
 
@@ -204,4 +241,42 @@ export async function readExistingJsonConfig<T extends Record<string, unknown>>(
   }
 
   return parsed as T;
+}
+
+/**
+ * Reads and parses an existing TOML config file strictly.
+ * Returns `null` only if the file does not exist (`ENOENT`).
+ * Throws `ConfigParseError` on syntax errors or oversized files so malformed user
+ * configs (e.g. `~/.codex/config.toml`) are never silently wiped.
+ */
+export async function readExistingTomlConfig<T extends Record<string, unknown>>(
+  targetPath: string,
+  options: { boundaryDir?: string; maxBytes?: number } = {}
+): Promise<T | null> {
+  const resolved = path.resolve(targetPath);
+  if (options.boundaryDir) {
+    await assertSafeRealTarget(resolved, options.boundaryDir);
+  }
+  const stat = await lstatOrNull(resolved);
+  if (!stat) {
+    return null;
+  }
+  const realStat = stat.isSymbolicLink() ? await fs.stat(resolved) : stat;
+  const maxBytes = options.maxBytes ?? MAX_CONFIG_FILE_BYTES;
+  if (realStat.size > maxBytes) {
+    throw new ConfigParseError(
+      resolved,
+      `Config file "${resolved}" exceeds ${maxBytes} bytes safety limit.`
+    );
+  }
+
+  const raw = await fs.readFile(resolved, "utf-8");
+  try {
+    return parseTomlSafe(raw) as T;
+  } catch (err: unknown) {
+    throw new ConfigParseError(
+      resolved,
+      `Existing config "${resolved}" contains invalid TOML: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
 }

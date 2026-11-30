@@ -1,6 +1,6 @@
 import type { ServerManifest } from "../types.js";
 
-export type SupportedAgent = "agy" | "opencode" | "claude" | "cursor";
+export type SupportedAgent = "agy" | "opencode" | "claude" | "cursor" | "codex";
 export type InstallScope = "project" | "global";
 export type EnvTemplateSyntax = "dollar" | "opencode" | "cursor";
 
@@ -34,7 +34,28 @@ export interface OpenCodeRemoteConfig {
 }
 
 export type OpenCodeMcpServerConfig = OpenCodeLocalConfig | OpenCodeRemoteConfig;
-export type AgentMcpServerConfig = McpServerConfig | OpenCodeMcpServerConfig;
+
+export interface CodexStdioConfig {
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  env_vars?: string[];
+  enabled?: boolean;
+}
+
+export interface CodexRemoteConfig {
+  url: string;
+  bearer_token_env_var?: string;
+  env_http_headers?: Record<string, string>;
+  http_headers?: Record<string, string>;
+  enabled?: boolean;
+}
+
+export type CodexMcpServerConfig = CodexStdioConfig | CodexRemoteConfig;
+export type AgentMcpServerConfig =
+  | McpServerConfig
+  | OpenCodeMcpServerConfig
+  | CodexMcpServerConfig;
 
 export interface OpenCodeMcpSection {
   timeout?: Record<string, number>;
@@ -46,6 +67,7 @@ export interface McpConfigFile {
   $schema?: string;
   mcpServers?: Record<string, McpServerConfig>;
   mcp?: OpenCodeMcpSection;
+  mcp_servers?: Record<string, CodexMcpServerConfig>;
   [key: string]: unknown;
 }
 
@@ -54,8 +76,11 @@ export interface NormalizedMcpEntry {
   command?: string;
   args?: string[];
   env?: Record<string, string>;
+  envVars?: string[];
   url?: string;
   headers?: Record<string, string>;
+  bearerTokenEnvVar?: string;
+  envHttpHeaders?: Record<string, string>;
 }
 
 const ENV_TEMPLATE_GLOBAL_PATTERN =
@@ -106,23 +131,65 @@ export function normalizeMcpEntry(entry: unknown): NormalizedMcpEntry | null {
     };
   }
 
-  // OpenCode or Claude/standard remote format
+  // OpenCode, Claude, Codex, or standard remote format
   if (typeof record.url === "string") {
+    const mergedHeaders: Record<string, string> = {};
+    if (record.headers && typeof record.headers === "object" && !Array.isArray(record.headers)) {
+      for (const [k, v] of Object.entries(record.headers as Record<string, unknown>)) {
+        if (typeof v === "string") mergedHeaders[k] = v;
+      }
+    }
+    if (
+      record.http_headers &&
+      typeof record.http_headers === "object" &&
+      !Array.isArray(record.http_headers)
+    ) {
+      for (const [k, v] of Object.entries(record.http_headers as Record<string, unknown>)) {
+        if (typeof v === "string") mergedHeaders[k] = v;
+      }
+    }
+    const envHttpHeaders: Record<string, string> = {};
+    if (
+      record.env_http_headers &&
+      typeof record.env_http_headers === "object" &&
+      !Array.isArray(record.env_http_headers)
+    ) {
+      for (const [k, v] of Object.entries(record.env_http_headers as Record<string, unknown>)) {
+        if (typeof v === "string") envHttpHeaders[k] = v;
+      }
+    }
     return {
       transport: "remote",
       url: record.url,
-      headers:
-        record.headers && typeof record.headers === "object" && !Array.isArray(record.headers)
-          ? (record.headers as Record<string, string>)
+      headers: Object.keys(mergedHeaders).length > 0 ? mergedHeaders : undefined,
+      bearerTokenEnvVar:
+        typeof record.bearer_token_env_var === "string"
+          ? record.bearer_token_env_var
           : undefined,
+      envHttpHeaders: Object.keys(envHttpHeaders).length > 0 ? envHttpHeaders : undefined,
     };
   }
 
-  // Standard stdio format (agy, Claude Code, Cursor): { command: "...", args?: [...], env?: {...} }
+  // Standard stdio format (agy, Claude Code, Cursor, Codex): { command: "...", args?: [...], env?: {...}, env_vars?: [...] }
   if (typeof record.command === "string") {
     const args = Array.isArray(record.args)
       ? record.args.filter((arg): arg is string => typeof arg === "string")
       : [];
+    const envVars = Array.isArray(record.env_vars)
+      ? record.env_vars
+          .map((item) => {
+            if (typeof item === "string") return item;
+            if (
+              item &&
+              typeof item === "object" &&
+              typeof (item as Record<string, unknown>).name === "string"
+            ) {
+              return (item as Record<string, unknown>).name as string;
+            }
+            return "";
+          })
+          .filter(Boolean)
+      : undefined;
     return {
       transport: "stdio",
       command: record.command,
@@ -131,6 +198,7 @@ export function normalizeMcpEntry(entry: unknown): NormalizedMcpEntry | null {
         record.env && typeof record.env === "object" && !Array.isArray(record.env)
           ? (record.env as Record<string, string>)
           : undefined,
+      envVars: envVars && envVars.length > 0 ? envVars : undefined,
     };
   }
 
@@ -140,8 +208,10 @@ export function normalizeMcpEntry(entry: unknown): NormalizedMcpEntry | null {
 export interface AgentAdapter {
   readonly id: SupportedAgent;
   readonly displayName: string;
+  readonly configFormat?: "json" | "toml";
   getDefaultConfigPath(): string;
   getConfigPath(scope?: InstallScope, workspaceDir?: string): string;
+  parseRawConfig?(raw: string): unknown;
   loadConfig(customPath?: string, options?: { boundaryDir?: string }): Promise<McpConfigFile>;
   saveConfig(
     config: McpConfigFile,
