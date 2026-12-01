@@ -1,11 +1,32 @@
-# Upakara (`upk`)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
+    <img src="assets/logo-light.svg" alt="Upakara (upk)" width="141" height="46">
+  </picture>
+</p>
 
-[![npm version](https://img.shields.io/npm/v/upakara.svg)](https://www.npmjs.com/package/upakara)
-[![CI](https://github.com/dfnc1/upakara/actions/workflows/ci.yml/badge.svg)](https://github.com/dfnc1/upakara/actions/workflows/ci.yml)
-[![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](package.json)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+<p align="center">
+  <strong>Upakara</strong> &middot; <em>Prepare everything needed before the work begins.</em>
+</p>
 
-**"Prepare everything needed before the work begins."**
+<p align="center">
+  <a href="https://www.npmjs.com/package/upakara"><img src="https://img.shields.io/npm/v/upakara.svg?style=flat-square&color=444444&labelColor=111111" alt="npm version"></a>
+  <a href="https://github.com/dfnc1/upakara/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/dfnc1/upakara/ci.yml?branch=main&style=flat-square&label=CI&labelColor=111111" alt="CI status"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D20-444444?style=flat-square&labelColor=111111" alt="Node.js >= 20"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-444444?style=flat-square&labelColor=111111" alt="MIT License"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick Start</a> &middot;
+  <a href="#supported-agents">Agents</a> &middot;
+  <a href="#commands">Commands</a> &middot;
+  <a href="#security-audit">Audit</a> &middot;
+  <a href="#mcp-server">MCP Server</a> &middot;
+  <a href="#safety-guarantees">Safety</a>
+</p>
+
+<br>
 
 Upakara is a CLI and read-only MCP server that inspects your repository, audits Model Context Protocol (MCP) servers and agent skills (`SKILL.md`), and installs them into your AI coding agent after explicit confirmation.
 
@@ -34,20 +55,20 @@ Common commands on a repository:
 
 ```bash
 # Detect matching MCP servers and agent skills for this repo
-upakara scan
+upk scan
 
 # Audit your current agent config, installed skills, and hooks
-upakara audit --agent claude
+upk audit --agent claude
 
 # Preview and install into a project-scoped config (asks y/N before writing)
-upakara install io.github.contextflo/postgres-mcp --agent claude --scope project --dry-run
+upk install io.github.contextflo/postgres-mcp --agent claude --scope project --dry-run
 ```
 
 ---
 
 ## Example Output
 
-### Scanning a repository (`upakara scan`)
+### Scanning a repository (`upk scan`)
 
 Upakara evaluates 14 deterministic file and dependency rules locally without sending your code to an LLM, then marks tools already configured in your agent.
 
@@ -76,7 +97,7 @@ Detected 3 project signals (2 MCP, 1 Skill):
     Description: Database schema design, query optimization, and migration best practices.
 ```
 
-### Auditing an existing setup (`upakara audit`)
+### Auditing an existing setup (`upk audit`)
 
 ```text
 Upakara Security Audit (agy)
@@ -89,7 +110,7 @@ Scanned: 3 MCP server(s), 7 skill(s), 0 hook(s) [offline]
 Summary: 0 critical, 0 high, 1 medium, 0 info
 ```
 
-`upakara audit` exits with status `1` when it finds any `critical` or `high` issue, so you can gate local scripts or CI checks on it.
+`upk audit` exits with status `1` when it finds any `critical` or `high` issue, so you can gate local scripts or CI checks on it.
 
 ---
 
@@ -109,7 +130,7 @@ Aliases `antigravity`, `claude-code`, `codex-cli`, and `openai-codex` are also a
 
 ---
 
-## Command Reference
+## Commands
 
 | Command | Alias | Purpose |
 |---|---|---|
@@ -124,73 +145,78 @@ Aliases `antigravity`, `claude-code`, `codex-cli`, and `openai-codex` are also a
 | `upakara audit [target]` | | Run deterministic security checks on MCP configs, skills, scripts, hooks, and npm packages |
 | `upakara serve` | | Run Upakara as a read-only stdio MCP server for AI agents |
 
-### Discovery and onboarding
+<details>
+<summary>Show full command examples</summary>
+
+#### Discovery and onboarding
 
 ```bash
 # Scan current repo and interactively pick MCP servers + skills to install
-upakara scan --interactive --agent agy --scope project
-upakara scan -i --agent codex --scope project --dry-run
+upk scan --interactive --agent agy --scope project
+upk scan -i --agent codex --scope project --dry-run
 
 # Search the official MCP Registry and Agent Skills (falls back to cache offline)
-upakara search postgres
-upakara search security --type skill
-upakara search postgres --type mcp --all
+upk search postgres
+upk search security --type skill
+upk search postgres --type mcp --all
 
 # Inspect an MCP server or skill before installing
-upakara info io.github.contextflo/postgres-mcp
-upakara info skill:database-architect
+upk info io.github.contextflo/postgres-mcp
+upk info skill:database-architect
 
 # List entries added to the official MCP Registry since your last check
-upakara new
+upk new
 ```
 
-### Installing, listing, and removing
+#### Installing, listing, and removing
 
 ```bash
 # Preview changes without touching disk
-upakara install io.github.contextflo/postgres-mcp --agent claude --scope project --dry-run
+upk install io.github.contextflo/postgres-mcp --agent claude --scope project --dry-run
 
 # Install project-scoped MCP configs across supported agents
-upakara install io.github.contextflo/postgres-mcp --agent agy --scope project
-upakara install io.github.upstash/context7 --agent opencode --scope project
-upakara install io.github.microsoft/playwright-mcp --agent cursor --scope project
-upakara install io.github.contextflo/postgres-mcp --agent codex --scope project
+upk install io.github.contextflo/postgres-mcp --agent agy --scope project
+upk install io.github.upstash/context7 --agent opencode --scope project
+upk install io.github.microsoft/playwright-mcp --agent cursor --scope project
+upk install io.github.contextflo/postgres-mcp --agent codex --scope project
 
 # Install an Agent Skill (project or global)
-upakara install skill:database-architect --agent agy --scope project
-upakara install skill:frontend-ui --agent codex --scope global
+upk install skill:database-architect --agent agy --scope project
+upk install skill:frontend-ui --agent codex --scope global
 
 # List installed MCP servers and skills (secrets are redacted automatically)
-upakara list --agent codex
-upakara ls --agent claude --type skill --scope project --json
+upk list --agent codex
+upk ls --agent claude --type skill --scope project --json
 
 # Remove an MCP server or skill (creates a backup before modifying)
-upakara uninstall postgres-mcp --agent claude --scope project
-upakara remove skill:database-architect --agent agy --scope project
+upk uninstall postgres-mcp --agent claude --scope project
+upk remove skill:database-architect --agent agy --scope project
 ```
 
-### Diagnostics and security auditing
+#### Diagnostics and security auditing
 
 ```bash
 # Validate agent configs, PATH binaries (npx, uvx, docker), env vars, and skills
-upakara doctor --agent agy
-upakara doctor --agent codex --scope project --json
+upk doctor --agent agy
+upk doctor --agent codex --scope project --json
 
 # Audit all MCP servers, skills, scripts, and hooks for an agent
-upakara audit --agent claude
-upakara audit --agent codex --scope project --offline --json
+upk audit --agent claude
+upk audit --agent codex --scope project --offline --json
 
 # Audit a local skill directory, config file, or registry entry before installing
-upakara audit ./path/to/untrusted-skill
-upakara audit .codex/config.toml
-upakara audit io.github.contextflo/postgres-mcp
+upk audit ./path/to/untrusted-skill
+upk audit .codex/config.toml
+upk audit io.github.contextflo/postgres-mcp
 ```
+
+</details>
 
 ---
 
-## What `upakara audit` Checks
+## Security Audit
 
-`upakara audit` runs offline deterministic checks first, followed by optional online npm metadata checks (skip with `--offline`).
+`upk audit` runs offline deterministic checks first, followed by optional online npm metadata checks (skip with `--offline`).
 
 | Surface | Checks performed |
 |---|---|
@@ -203,7 +229,7 @@ upakara audit io.github.contextflo/postgres-mcp
 
 ---
 
-## Using Upakara as an MCP Server (`upakara serve`)
+## MCP Server
 
 Run `upakara serve` to expose Upakara over stdio JSON-RPC so your coding agent can inspect your workspace, search tools, and run diagnostics without mutating any files.
 
@@ -214,9 +240,8 @@ Exposed read-only tools:
 - `upakara_doctor`: diagnose agent configs, `PATH` runtimes, env vars, skills, and cache health.
 - `upakara_audit`: audit configured MCP servers, skills, hooks, or a workspace-scoped target.
 
-Add Upakara to your agent config:
-
-**Antigravity (`agy`), Claude Code (`.mcp.json`), or Cursor (`.cursor/mcp.json`):**
+<details>
+<summary>Antigravity (<code>agy</code>), Claude Code (<code>.mcp.json</code>), or Cursor (<code>.cursor/mcp.json</code>)</summary>
 
 ```json
 {
@@ -229,7 +254,10 @@ Add Upakara to your agent config:
 }
 ```
 
-**OpenCode (`opencode.json`):**
+</details>
+
+<details>
+<summary>OpenCode (<code>opencode.json</code>)</summary>
 
 ```json
 {
@@ -245,13 +273,18 @@ Add Upakara to your agent config:
 }
 ```
 
-**OpenAI Codex CLI (`.codex/config.toml` or `~/.codex/config.toml`):**
+</details>
+
+<details>
+<summary>OpenAI Codex CLI (<code>.codex/config.toml</code> or <code>~/.codex/config.toml</code>)</summary>
 
 ```toml
 [mcp_servers.upakara]
 command = "npx"
 args = ["-y", "upakara@0.1.0", "serve"]
 ```
+
+</details>
 
 ---
 
@@ -268,7 +301,7 @@ args = ["-y", "upakara@0.1.0", "serve"]
 
 ## Project Detection Rules
 
-`upakara scan` ships with 14 deterministic rules covering PostgreSQL, Docker, GitHub Actions/workflows, Redis, Document files (`.pdf`, `.docx`, `.xlsx`, `.pptx`), Web Frameworks (Next.js, Vite, Vue, Nuxt, Svelte, React, Astro), Python, Go, Rust, Playwright, Supabase, MongoDB, SQLite, and Cloudflare Workers/Wrangler.
+`upk scan` ships with 14 deterministic rules covering PostgreSQL, Docker, GitHub Actions/workflows, Redis, Document files (`.pdf`, `.docx`, `.xlsx`, `.pptx`), Web Frameworks (Next.js, Vite, Vue, Nuxt, Svelte, React, Astro), Python, Go, Rust, Playwright, Supabase, MongoDB, SQLite, and Cloudflare Workers/Wrangler.
 
 See the full rule matrix in [docs/detect-rules.md](https://github.com/dfnc1/upakara/blob/main/docs/detect-rules.md).
 

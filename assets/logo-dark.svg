@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 172 56" width="172" height="56" role="img" aria-labelledby="upk-dark-title">
+  <title id="upk-dark-title">Upakara (upk)</title>
+  <!-- U -->
+  <path fill="#F5F5F5" d="M 4 4 H 14 V 38 L 18 42 H 36 L 40 38 V 4 H 50 V 42 L 40 52 H 14 L 4 42 Z"/>
+  <!-- P (evenodd keeps inner counter transparent) -->
+  <path fill="#F5F5F5" fill-rule="evenodd" d="M 64 4 H 99 L 108 13 V 25 L 99 34 H 74 V 52 H 64 Z M 74 14 V 24 H 95 L 98 21 V 17 L 95 14 Z"/>
+  <!-- K -->
+  <path fill="#F5F5F5" d="M 120 4 H 130 V 22 L 151 4 H 166.4 L 147 20.6 L 167 52 H 155.1 L 139.3 27.2 L 130 35.2 V 52 H 120 Z"/>
+</svg>
