@@ -50,7 +50,7 @@
   "author": "Upakara Contributors",
   "repository": {
     "type": "git",
-    "url": "https://github.com/dfnc1/upakara.git"
+    "url": "git+https://github.com/dfnc1/upakara.git"
   },
   "homepage": "https://github.com/dfnc1/upakara#readme",
   "bugs": {
