@@ -1,5 +1,6 @@
 # Upakara (`upk`)
 
+[![npm version](https://img.shields.io/npm/v/upakara.svg)](https://www.npmjs.com/package/upakara)
 [![CI](https://github.com/dfnc1/upakara/actions/workflows/ci.yml/badge.svg)](https://github.com/dfnc1/upakara/actions/workflows/ci.yml)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](package.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -14,18 +15,20 @@ Each coding agent stores MCP servers and skills in different paths, formats, and
 
 ## Quick Start
 
-Run directly with `npx` (Node 20+):
-
-```bash
-npx upakara scan
-```
-
-Or install globally to use `upakara` and the short alias `upk`:
+Install globally (Node 20+) to run `upakara` or the short alias `upk` from any repository:
 
 ```bash
 npm install -g upakara
 upk --help
 ```
+
+Or run once without a global install using `npx`:
+
+```bash
+npx upakara scan
+```
+
+> Use `npx upakara`, not `npx upk`. On npm, `upk` is an unrelated package; the `upk` binary alias is only available after installing `upakara` globally.
 
 Common commands on a repository:
 
